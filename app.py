@@ -67,6 +67,20 @@ def _csv_env(name):
     return [x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()]
 
 
+def _migrate(app):
+    """Add columns introduced after the first release to an existing database."""
+    from sqlalchemy import inspect, text
+
+    cols = {c["name"] for c in inspect(db.engine).get_columns("task_template")}
+    if "show_on_board" not in cols:
+        with db.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE task_template ADD COLUMN show_on_board BOOLEAN DEFAULT TRUE"))
+        for t in TaskTemplate.query.all():
+            t.show_on_board = TaskTemplate.default_show_on_board(t.frequency, t.months)
+        db.session.commit()
+        app.logger.info("Migrated: added task_template.show_on_board")
+
+
 def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__, instance_relative_config=True)
     os.makedirs(app.instance_path, exist_ok=True)
@@ -108,6 +122,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     with app.app_context():
         db.create_all()
+        _migrate(app)
 
     # ------------------------------------------------------------------ helpers
     def today() -> date:
@@ -634,10 +649,21 @@ def create_app(test_config: dict | None = None) -> Flask:
             period = current_period()
         divisions = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
         division_id = int_or_none(request.args.get("division"))
+        show_all = request.args.get("all") == "1"
         q = Task.query.filter(Task.period == period, Task.client_id.isnot(None))
         if division_id:
             q = q.filter(Task.division_id == division_id)
+        if not show_all:
+            q = q.join(TaskTemplate, Task.template_id == TaskTemplate.id).filter(TaskTemplate.show_on_board.is_(True))
         tasks_ = q.all()
+        hidden = 0
+        if not show_all:
+            hq = Task.query.outerjoin(TaskTemplate, Task.template_id == TaskTemplate.id).filter(
+                Task.period == period, Task.client_id.isnot(None),
+                or_(Task.template_id.is_(None), TaskTemplate.show_on_board.is_(False)))
+            if division_id:
+                hq = hq.filter(Task.division_id == division_id)
+            hidden = hq.count()
         cells = {}
         for t in tasks_:
             key = t.template_id or f"adhoc-{t.title}"
@@ -649,7 +675,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         cols = sorted(columns.items(), key=lambda kv: kv[1])
         clients_ = sorted({t.client for t in tasks_}, key=lambda c: c.name)
         return render_template("board.html", period=period, periods=available_periods(today()),
-                               divisions=divisions, division_id=division_id, cols=cols, clients=clients_, cells=cells)
+                               divisions=divisions, division_id=division_id, cols=cols, clients=clients_, cells=cells,
+                               show_all=show_all, hidden=hidden)
 
     # ------------------------------------------------------------------ clients
     @app.route("/clients")
@@ -797,6 +824,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         t.requires_review = f.get("requires_review") == "on"
         t.checklist = f.get("checklist", "")
         t.active = f.get("active") == "on"
+        t.show_on_board = f.get("show_on_board") == "on"
 
     @app.route("/templates/new", methods=["GET", "POST"])
     @manager_required

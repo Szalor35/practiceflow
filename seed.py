@@ -74,7 +74,8 @@ def seed_defaults():
             continue
         db.session.add(TaskTemplate(name=name, division_id=divs[div].id, frequency=freq, months=months,
                                     due_day=day, due_month_offset=off, requires_review=review,
-                                    checklist=checklist, active=True))
+                                    checklist=checklist, active=True,
+                                    show_on_board=TaskTemplate.default_show_on_board(freq, months)))
     db.session.commit()
 
 

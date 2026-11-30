@@ -15,6 +15,7 @@
     <label class="field full">Description / instructions<textarea name="description">{{ tpl.description or '' }}</textarea></label>
     <label class="field full">Checklist <span class="help">One step per line. Each task gets its own copy to tick off.</span><textarea name="checklist" rows="6">{{ tpl.checklist or '' }}</textarea></label>
     <label class="check"><input type="checkbox" name="requires_review" {{ 'checked' if tpl.requires_review }}> Requires reviewer sign-off</label>
+    <label class="check"><input type="checkbox" name="show_on_board" id="board-cb" {{ 'checked' if tpl.show_on_board != False }}> Show on month-end board <span class="help">&nbsp;(untick for year-end / annual work)</span></label>
     <label class="check"><input type="checkbox" name="active" {{ 'checked' if tpl.active }}> Active</label>
   </div>
   <div style="margin-top:14px"><button class="btn primary">Save</button></div>
@@ -23,4 +24,5 @@
 {% block scripts %}<script>
 const f = document.getElementById('freq'), m = document.getElementById('months-field');
 function u() { m.style.display = f.value === 'monthly' ? 'none' : ''; } f.addEventListener('change', u); u();
+{% if is_new %}f.addEventListener('change', () => { document.getElementById('board-cb').checked = f.value !== 'ye_offset'; });{% endif %}
 </script>{% endblock %}

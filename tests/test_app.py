@@ -86,3 +86,20 @@ def test_open_redirect_blocked(app):
     r = c.get("/login?next=//evil.com")
     with c.session_transaction() as s:
         assert s["next"] == "/"
+
+
+def test_board_hides_year_end_work(app):
+    with app.app_context():
+        board_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=True)}
+        hidden_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=False)}
+    assert {"Bank reconciliations", "Payroll run", "EMP201 submission & payment", "VAT201 return (bi-monthly)"} <= board_names
+    assert {"Annual financial statements", "CIPC annual return", "Income tax return (ITR14 / ITR12)",
+            "Provisional tax (IRP6)", "EMP501 interim reconciliation"} <= hidden_names
+    c = app.test_client(); login(c, "thandi.mokoena@example.com")
+    from services import generate_tasks_for_period
+    with app.app_context():
+        generate_tasks_for_period("2027-02")  # Feb: AFS/CIPC/ITR/IRP6 fall due for some clients
+    html = c.get("/board?period=2027-02").get_data(as_text=True)
+    assert "Bank reconciliations" in html and "CIPC annual return" not in html and "Provisional tax" not in html
+    html_all = c.get("/board?period=2027-02&all=1").get_data(as_text=True)
+    assert "Provisional tax" in html_all

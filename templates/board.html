@@ -3,8 +3,11 @@
 {% block title %}Month-end board{% endblock %}
 {% block content %}
 <div class="topbar">
-  <div><h1>Month-end board · {{ period_label(period) }}</h1><div class="muted">Every client against every recurring task. Click a cell to update it.</div></div>
+  <div><h1>Month-end board · {{ period_label(period) }}</h1><div class="muted">Every client against the monthly recurring work. Click a cell to update it.
+    {% if show_all %}<a href="{{ url_for('board', period=period, division=division_id or '') }}">Show month-end work only</a>
+    {% elif hidden %}<a href="{{ url_for('board', period=period, division=division_id or '', all=1) }}">Also show {{ hidden }} year-end / once-off task{{ 's' if hidden != 1 }}</a>{% endif %}</div></div>
   <form class="actions" method="get">
+    {% if show_all %}<input type="hidden" name="all" value="1">{% endif %}
     <select name="division" onchange="this.form.submit()" aria-label="Division"><option value="">All divisions</option>{% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if division_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>
     <select name="period" onchange="this.form.submit()" aria-label="Month">{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select>
   </form>

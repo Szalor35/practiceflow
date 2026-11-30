@@ -143,9 +143,20 @@ class TaskTemplate(db.Model):
     due_month_offset = db.Column(db.Integer, default=0)  # 1 = due the month after the work period
     requires_review = db.Column(db.Boolean, default=True)
     checklist = db.Column(db.Text, default="")  # one item per line
+    show_on_board = db.Column(db.Boolean, default=True)  # appears on the month-end board
     active = db.Column(db.Boolean, default=True)
 
     division = db.relationship("Division")
+
+    @staticmethod
+    def default_show_on_board(frequency: str, months: str | None) -> bool:
+        """Month-end work (monthly, or at least every second month like VAT) goes on the board;
+        year-end and once/twice-a-year work (AFS, CIPC, ITR14, provisional tax, EMP501) does not."""
+        if frequency == "monthly":
+            return True
+        if frequency == "months":
+            return len(parse_int_list(months)) >= 6
+        return False
 
     def applies_to(self, year: int, month: int, client: Client) -> bool:
         if self.frequency == "monthly":
