@@ -34,7 +34,7 @@ South African compliance tasks (EMP201, EMP501, VAT201, IRP6, ITR14/ITR12, AFS a
 3. Open **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**.
 4. Under **Authorised redirect URIs**, add:
    - `https://YOUR-APP-ADDRESS/auth/callback` (production)
-   - `http://localhost:5000/auth/callback` (for testing on your PC)
+   - `http://localhost:5001/auth/callback` (for testing on your PC)
 5. Copy the **Client ID** and **Client secret**.
 
 ## 2. Run it locally
@@ -43,7 +43,7 @@ South African compliance tasks (EMP201, EMP501, VAT201, IRP6, ITR14/ITR12, AFS a
 cp .env.example .env          # then edit .env: SECRET_KEY, GOOGLE_CLIENT_ID/SECRET, ALLOWED_DOMAINS, ADMIN_EMAILS
 pip install -r requirements.txt
 flask --app app seed          # loads divisions + recurring tasks (add --demo for fake clients/staff)
-SESSION_COOKIE_SECURE=0 python app.py   # open http://localhost:5000
+SESSION_COOKIE_SECURE=0 python app.py   # open http://localhost:5001
 ```
 
 - `ALLOWED_DOMAINS` is your Workspace domain, for example `yourfirm.co.za`.
