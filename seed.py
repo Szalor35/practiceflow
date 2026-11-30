@@ -18,81 +18,92 @@ from models import (
     User,
     add_months,
     db,
+    status_for_stage,
 )
 from services import generate_tasks_for_period
 
+# name, description, board type
 DIVISIONS = [
-    ("Accounting & Bookkeeping", "Monthly processing, reconciliations and management accounts"),
-    ("Payroll", "Payroll runs and PAYE/UIF/SDL compliance"),
-    ("Taxation", "VAT, provisional tax and income tax returns"),
-    ("Financial Statements", "Annual financial statements and year-end"),
-    ("Secretarial", "CIPC annual returns and company secretarial"),
+    ("Accounting", "Bookkeeping, bank reconciliations, management accounts and VAT201", "monthly"),
+    ("Payroll", "Payroll runs, EMP201 and EMP501 reconciliations", "monthly"),
+    ("Annual Financials", "Annual financial statements, from year-end info request to signed AFS", "pipeline"),
+    ("Taxation", "Annual income tax returns and provisional tax", "pipeline"),
+    ("Secretarial", "CIPC annual returns and beneficial ownership", "pipeline"),
 ]
 
-# name, division, frequency, months, due_day, due_month_offset, review, checklist
+# name, workflow, frequency, months, due_day, due_month_offset, review, checklist, stages
+# Stages: one per line; "| client" = waiting on the client, "| review" = with the reviewer;
+# the last stage means the job is done.
 TEMPLATES = [
-    ("Bank reconciliations", "Accounting & Bookkeeping", "monthly", "", 10, 1, True,
-     "Obtain bank statements\nCapture/import transactions\nReconcile to statement balance\nInvestigate unreconciled items"),
-    ("Debtors & creditors reconciliation", "Accounting & Bookkeeping", "monthly", "", 15, 1, True,
-     "Age analysis reviewed\nSupplier statements reconciled\nQueries sent to client"),
-    ("Monthly management accounts", "Accounting & Bookkeeping", "monthly", "", 20, 1, True,
-     "Journals posted\nTrial balance reviewed\nManagement pack prepared\nSent to client"),
+    # ---- Accounting (monthly)
+    ("Bank reconciliations", "Accounting", "monthly", "", 10, 1, True,
+     "Obtain bank statements\nCapture/import transactions\nReconcile to statement balance\nInvestigate unreconciled items", ""),
+    ("Debtors & creditors reconciliation", "Accounting", "monthly", "", 15, 1, True,
+     "Age analysis reviewed\nSupplier statements reconciled\nQueries sent to client", ""),
+    ("Monthly management accounts", "Accounting", "monthly", "", 20, 1, True,
+     "Journals posted\nTrial balance reviewed\nManagement pack prepared\nSent to client", ""),
+    ("VAT201 return (bi-monthly)", "Accounting", "months", "2,4,6,8,10,12", 25, 1, True,
+     "Input/output VAT reconciled to ledger\nVAT201 prepared\nSubmitted on eFiling\nPayment / refund followed up", ""),
+    # ---- Payroll (monthly)
     ("Payroll run", "Payroll", "monthly", "", 25, 0, True,
-     "Changes & leave captured\nPayroll reviewed\nPayslips issued\nEFT file / payments released"),
+     "Changes & leave captured\nPayroll reviewed\nPayslips issued\nEFT file / payments released", ""),
     ("EMP201 submission & payment", "Payroll", "monthly", "", 7, 1, True,
-     "EMP201 prepared\nSubmitted on eFiling\nPayment made with correct PRN\nProof filed"),
+     "EMP201 prepared\nSubmitted on eFiling\nPayment made with correct PRN\nProof filed", ""),
     ("EMP501 interim reconciliation", "Payroll", "months", "8", 31, 2, True,
-     "IRP5/IT3(a) reconciled\nSubmitted via e@syFile\nDifferences resolved"),
+     "IRP5/IT3(a) reconciled\nSubmitted via e@syFile\nDifferences resolved", ""),
     ("EMP501 annual reconciliation", "Payroll", "months", "2", 31, 3, True,
-     "IRP5/IT3(a) certificates generated\nSubmitted via e@syFile\nCertificates issued to employees"),
-    ("VAT201 return (bi-monthly)", "Taxation", "months", "2,4,6,8,10,12", 25, 1, True,
-     "Input/output VAT reconciled to ledger\nVAT201 prepared\nSubmitted on eFiling\nPayment / refund followed up"),
-    ("Provisional tax (IRP6)", "Taxation", "ye_offset", "6,12", 31, 0, True,
-     "Estimate prepared & approved by client\nIRP6 submitted\nPayment made with correct PRN"),
-    ("Income tax return (ITR14 / ITR12)", "Taxation", "ye_offset", "12", 28, 0, True,
-     "Tax computation prepared\nReturn completed on eFiling\nSupporting documents filed\nAssessment reviewed"),
-    ("Year-end info request to client", "Financial Statements", "ye_offset", "1", 15, 0, False,
-     "Year-end checklist sent\nBank statements & confirmations received\nAsset register / stock count received"),
-    ("Annual financial statements", "Financial Statements", "ye_offset", "3", 28, 3, True,
-     "Trial balance finalised\nAFS drafted\nManager review\nPartner review\nSigned by client"),
-    ("CIPC annual return", "Secretarial", "ye_offset", "2", 28, 0, False,
-     "Annual return filed\nBeneficial ownership info updated\nProof sent to client"),
+     "IRP5/IT3(a) certificates generated\nSubmitted via e@syFile\nCertificates issued to employees", ""),
+    # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
+    ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
+     "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
+     "Partner review | review\nSent to client for approval | client\nSigned & issued"),
+    # ---- Taxation (pipeline)
+    ("Provisional tax (IRP6)", "Taxation", "ye_offset", "5,11", 31, 1, True, "",
+     "Info / estimate requested | client\nEstimate prepared\nReviewed | review\nClient approved | client\n"
+     "IRP6 submitted\nPayment confirmed"),
+    ("Income tax return (ITR14 / ITR12)", "Taxation", "ye_offset", "6", 28, 6, True, "",
+     "Info requested | client\nInfo received\nTax computation prepared\nReviewed | review\n"
+     "Submitted on eFiling\nAssessment (ITA34) received\nAssessment checked - done"),
+    # ---- Secretarial (pipeline) - opens on the registration anniversary, due ~30 business days later
+    ("CIPC annual return", "Secretarial", "anniversary", "0", 28, 1, False, "",
+     "Client notified\nDetails confirmed by client | client\nBeneficial ownership filed\nAnnual return filed & paid\n"
+     "Proof sent to client"),
 ]
 
 
 def seed_defaults():
     divs = {}
-    for i, (name, desc) in enumerate(DIVISIONS):
+    for i, (name, desc, board) in enumerate(DIVISIONS):
         d = Division.query.filter_by(name=name).first()
         if not d:
-            d = Division(name=name, description=desc, sort_order=i)
+            d = Division(name=name, description=desc, sort_order=i, board_type=board)
             db.session.add(d)
         divs[name] = d
     db.session.flush()
-    for name, div, freq, months, day, off, review, checklist in TEMPLATES:
+    for name, div, freq, months, day, off, review, checklist, stages in TEMPLATES:
         if TaskTemplate.query.filter_by(name=name).first():
             continue
         db.session.add(TaskTemplate(name=name, division_id=divs[div].id, frequency=freq, months=months,
                                     due_day=day, due_month_offset=off, requires_review=review,
-                                    checklist=checklist, active=True,
+                                    checklist=checklist, stages=stages, active=True,
                                     show_on_board=TaskTemplate.default_show_on_board(freq, months)))
     db.session.commit()
 
 
 def seed_demo(today):
-    """Fake staff, clients and 4 months of history so the dashboards have something to show."""
+    """Fake staff, clients and 12 months of history so the dashboards have something to show."""
     rnd = random.Random(42)
     divs = {d.name: d for d in Division.query.all()}
     staff_spec = [
-        ("Thandi Mokoena", "manager", "Accounting & Bookkeeping"),
-        ("Pieter van Wyk", "staff", "Accounting & Bookkeeping"),
-        ("Aisha Patel", "staff", "Accounting & Bookkeeping"),
+        ("Thandi Mokoena", "manager", "Accounting"),
+        ("Pieter van Wyk", "staff", "Accounting"),
+        ("Aisha Patel", "staff", "Accounting"),
         ("Sipho Dlamini", "manager", "Payroll"),
         ("Lerato Nkosi", "staff", "Payroll"),
         ("Johan Botha", "manager", "Taxation"),
         ("Naledi Khumalo", "staff", "Taxation"),
-        ("Megan Smith", "manager", "Financial Statements"),
-        ("Kabelo Molefe", "staff", "Financial Statements"),
+        ("Megan Smith", "manager", "Annual Financials"),
+        ("Kabelo Molefe", "staff", "Annual Financials"),
         ("Zanele Mthembu", "staff", "Secretarial"),
     ]
     staff = {}
@@ -130,10 +141,10 @@ def seed_demo(today):
         if c:
             clients.append(c)
             continue
-        c = Client(name=cname, code=code, year_end_month=ye, entity_type="Company",
+        c = Client(name=cname, code=code, year_end_month=ye, anniversary_month=rnd.randint(1, 12), entity_type="Company",
                    tax_number=f"9{rnd.randint(100000000, 999999999)}",
                    vat_number=f"4{rnd.randint(100000000, 999999999)}", active=True,
-                   partner_id=by_div["Accounting & Bookkeeping"]["manager"].id)
+                   partner_id=by_div["Accounting"]["manager"].id)
         db.session.add(c)
         db.session.flush()
         for tpl in templates:
@@ -148,9 +159,9 @@ def seed_demo(today):
         clients.append(c)
     db.session.commit()
 
-    # generate the last 4 months + current, then simulate progress
+    # generate the last 12 months + current, then simulate progress
     periods = []
-    for back in range(4, -1, -1):
+    for back in range(12, -1, -1):
         y, m = add_months(today.year, today.month, -back)
         p = f"{y:04d}-{m:02d}"
         generate_tasks_for_period(p)
@@ -160,7 +171,9 @@ def seed_demo(today):
         if t.updates:
             continue
         due = t.due_date
-        if due and due < today - timedelta(days=3):
+        if due and due < today - timedelta(days=45):
+            status = "completed" if rnd.random() < 0.985 else "awaiting_client"
+        elif due and due < today - timedelta(days=3):
             r = rnd.random()
             status = "completed" if r < 0.86 else ("review" if r < 0.92 else "awaiting_client" if r < 0.96 else "in_progress")
         elif t.period == periods[-1]:
@@ -187,7 +200,7 @@ def seed_demo(today):
         if status in ("review", "completed"):
             db.session.add(TaskUpdate(task_id=t.id, user_id=actor.id if actor else None, old_status="in_progress",
                                       new_status="review", comment="Ready for review",
-                                      created_at=base + timedelta(days=1)))
+                                      created_at=min(base + timedelta(days=1), datetime.utcnow() - timedelta(hours=2))))
         if status == "completed":
             late = rnd.random() < 0.12
             done_at = datetime.combine(due, datetime.min.time()) + (timedelta(days=rnd.randint(1, 5)) if late else -timedelta(days=rnd.randint(0, 2))) if due else base
@@ -200,4 +213,19 @@ def seed_demo(today):
             t.completed_at, t.completed_by_id = done_at, t.reviewer_id
             t.checklist = [{**i, "done": True} for i in t.checklist]
         t.status = status
+        defs = t.stage_defs
+        if defs:
+            if status == "completed":
+                t.stage = defs[-1]["name"]
+            else:
+                if status == "review":
+                    pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] == "review"]
+                elif status == "awaiting_client":
+                    pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] == "client"]
+                else:
+                    pool = [i for i, d in enumerate(defs[:-1]) if not d["kind"]]
+                idx = rnd.choice(pool or [0])
+                t.stage = defs[idx]["name"]
+                t.status = status_for_stage(defs, idx)
+    # pipeline jobs that were never touched stay 'Not started' (stage None)
     db.session.commit()

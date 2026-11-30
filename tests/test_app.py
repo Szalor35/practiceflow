@@ -103,3 +103,49 @@ def test_board_hides_year_end_work(app):
     assert "Bank reconciliations" in html and "CIPC annual return" not in html and "Provisional tax" not in html
     html_all = c.get("/board?period=2027-02&all=1").get_data(as_text=True)
     assert "Provisional tax" in html_all
+
+
+def test_pipeline_stages_and_signoff(app):
+    from models import status_for_stage
+    with app.app_context():
+        tpl = TaskTemplate.query.filter_by(name="Annual financial statements").first()
+        defs = tpl.stage_defs
+        assert defs[0]["kind"] == "client" and defs[-1]["name"] == "Signed & issued"
+        assert status_for_stage(defs, -1) == "not_started"
+        assert status_for_stage(defs, 0) == "awaiting_client"
+        assert status_for_stage(defs, len(defs) - 1) == "completed"
+        t = Task.query.filter(Task.template_id == tpl.id, Task.status != "completed").first()
+        assert t is not None, "demo data should contain open AFS jobs"
+        tid, prep, rev = t.id, t.assignee.email, t.reviewer.email
+        last = len(defs) - 1
+    c = app.test_client(); login(c, prep)
+    c.post(f"/tasks/{tid}/stage", data={"stage": "3", "csrf_token": "tok"})
+    with app.app_context():
+        t = db.session.get(Task, tid); assert t.stage == defs[3]["name"] and t.status == "in_progress"
+    c.post(f"/tasks/{tid}/stage", data={"stage": str(last), "csrf_token": "tok"})  # preparer can't sign off
+    with app.app_context():
+        assert db.session.get(Task, tid).status == "in_progress"
+    c2 = app.test_client(); login(c2, rev)
+    c2.post(f"/tasks/{tid}/stage", data={"stage": str(last), "comment": "Signed", "csrf_token": "tok"})
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        assert t.status == "completed" and t.stage == "Signed & issued" and t.completed_at
+        assert t.updates[0].new_stage == "Signed & issued"
+
+
+def test_workflow_pages(app):
+    c = app.test_client(); login(c, "megan.smith@example.com")
+    with app.app_context():
+        from models import Division
+        divs = {d.name: d.id for d in Division.query.all()}
+    assert set(divs) == {"Accounting", "Payroll", "Annual Financials", "Taxation", "Secretarial"}
+    r = c.get(f"/workflows/{divs['Annual Financials']}")
+    assert r.status_code == 200 and "Year-end info requested" in r.get_data(as_text=True)
+    r = c.get(f"/workflows/{divs['Taxation']}")
+    html = r.get_data(as_text=True)
+    assert "Provisional tax (IRP6)" in html and "Income tax return" in html
+    assert c.get(f"/workflows/{divs['Secretarial']}").status_code == 200
+    assert c.get(f"/workflows/{divs['Accounting']}").status_code == 302  # monthly -> month-end board
+    with app.app_context():
+        vat = TaskTemplate.query.filter(TaskTemplate.name.like("VAT201%")).first()
+        assert vat.division.name == "Accounting"

@@ -28,7 +28,36 @@ FREQUENCIES = [
     ("monthly", "Monthly"),
     ("months", "Specific calendar months"),
     ("ye_offset", "Months after client's year-end"),
+    ("anniversary", "Months after company registration anniversary"),
 ]
+
+BOARD_TYPES = [
+    ("monthly", "Monthly tasks (month-end board)"),
+    ("pipeline", "Stage pipeline per client (annual work)"),
+]
+
+# A stage line may end in "| client" (waiting on the client) or "| review" (with the reviewer).
+STAGE_KINDS = {"client": "awaiting_client", "review": "review"}
+
+
+def parse_stages(text: str | None) -> list[dict]:
+    out = []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        name, _, kind = line.partition("|")
+        kind = kind.strip().lower()
+        out.append({"name": name.strip(), "kind": kind if kind in STAGE_KINDS else ""})
+    return out
+
+
+def status_for_stage(stages: list[dict], idx: int) -> str:
+    """Overall task status implied by being at stage `idx` (-1 = not started)."""
+    if idx < 0 or not stages:
+        return "not_started"
+    if idx >= len(stages) - 1:
+        return "completed"
+    return STAGE_KINDS.get(stages[idx]["kind"], "in_progress")
 
 PRIORITIES = [("normal", "Normal"), ("high", "High"), ("low", "Low")]
 
@@ -102,9 +131,14 @@ class Division(db.Model):
     description = db.Column(db.String(500), default="")
     head_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     sort_order = db.Column(db.Integer, default=0)
+    board_type = db.Column(db.String(20), default="monthly")  # 'monthly' or 'pipeline'
     active = db.Column(db.Boolean, default=True)
 
     head = db.relationship("User", foreign_keys=[head_id])
+
+    @property
+    def is_pipeline(self):
+        return self.board_type == "pipeline"
 
 
 class Client(db.Model):
@@ -117,6 +151,7 @@ class Client(db.Model):
     vat_number = db.Column(db.String(60), default="")
     paye_number = db.Column(db.String(60), default="")
     year_end_month = db.Column(db.Integer, default=2)  # 1-12
+    anniversary_month = db.Column(db.Integer)  # CIPC registration anniversary month, 1-12
     contact_name = db.Column(db.String(255), default="")
     contact_email = db.Column(db.String(255), default="")
     partner_id = db.Column(db.Integer, db.ForeignKey("user.id"))
@@ -144,9 +179,14 @@ class TaskTemplate(db.Model):
     requires_review = db.Column(db.Boolean, default=True)
     checklist = db.Column(db.Text, default="")  # one item per line
     show_on_board = db.Column(db.Boolean, default=True)  # appears on the month-end board
+    stages = db.Column(db.Text, default="")  # pipeline stages, one per line (see parse_stages)
     active = db.Column(db.Boolean, default=True)
 
     division = db.relationship("Division")
+
+    @property
+    def stage_defs(self):
+        return parse_stages(self.stages)
 
     @staticmethod
     def default_show_on_board(frequency: str, months: str | None) -> bool:
@@ -163,8 +203,10 @@ class TaskTemplate(db.Model):
             return True
         if self.frequency == "months":
             return month in parse_int_list(self.months)
-        if self.frequency == "ye_offset":
-            ye = client.year_end_month or 2
+        if self.frequency in ("ye_offset", "anniversary"):
+            ye = client.year_end_month or 2 if self.frequency == "ye_offset" else client.anniversary_month
+            if not ye:
+                return False
             for off in parse_int_list(self.months):
                 _, m = add_months(2000, ye, off)
                 if m == month:
@@ -187,6 +229,9 @@ class TaskTemplate(db.Model):
             "months": "Months: "
             + ", ".join(calendar.month_abbr[m] for m in parse_int_list(self.months) if 1 <= m <= 12),
             "ye_offset": "Year-end + "
+            + ", ".join(str(m) for m in parse_int_list(self.months))
+            + " months",
+            "anniversary": "Registration anniversary + "
             + ", ".join(str(m) for m in parse_int_list(self.months))
             + " months",
         }.get(self.frequency, self.frequency)
@@ -225,6 +270,7 @@ class Task(db.Model):
     assignee_id = db.Column(db.Integer, db.ForeignKey("user.id"), index=True)
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     status = db.Column(db.String(30), nullable=False, default="not_started", index=True)
+    stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
     priority = db.Column(db.String(10), default="normal")
     due_date = db.Column(db.Date, index=True)
     notes = db.Column(db.Text, default="")
@@ -257,6 +303,17 @@ class Task(db.Model):
         return bool(self.due_date and self.due_date < today and self.status in OPEN_STATUSES)
 
     @property
+    def stage_defs(self):
+        return self.template.stage_defs if self.template else []
+
+    @property
+    def stage_index(self) -> int:
+        for i, s in enumerate(self.stage_defs):
+            if s["name"] == self.stage:
+                return i
+        return -1
+
+    @property
     def checklist(self):
         try:
             return json.loads(self.checklist_state or "[]")
@@ -281,6 +338,7 @@ class TaskUpdate(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     old_status = db.Column(db.String(30))
     new_status = db.Column(db.String(30))
+    new_stage = db.Column(db.String(120))
     comment = db.Column(db.Text, default="")
     created_at = db.Column(db.DateTime, default=utcnow, index=True)
 

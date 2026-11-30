@@ -154,6 +154,8 @@ def dashboard_data(period: str, today: date, division_id: int | None = None):
     for d in divisions:
         if division_id and d.id != division_id:
             continue
+        if d.is_pipeline:  # annual workflows are shown by stage instead (pipeline_summary)
+            continue
         dc = status_counts(by_div[d.id])
         division_rows.append(
             {
@@ -240,3 +242,37 @@ def available_periods(today: date):
         y, m = add_months(today.year, today.month, i)
         ps.add(f"{y:04d}-{m:02d}")
     return sorted(ps, reverse=True)
+
+
+# --------------------------------------------------------------------------- pipelines (annual workflows)
+def pipeline_columns(template: TaskTemplate, tasks):
+    """Group tasks into kanban columns: 'Not started' + one per stage."""
+    defs = template.stage_defs
+    cols = [{"index": -1, "name": "Not started", "kind": "", "tasks": []}]
+    cols += [{"index": i, "name": s["name"], "kind": s["kind"], "tasks": []} for i, s in enumerate(defs)]
+    for t in tasks:
+        cols[t.stage_index + 1]["tasks"].append(t)
+    return cols
+
+
+def pipeline_summary(today: date):
+    """Open annual jobs per pipeline division and template, counted by stage (for the dashboard)."""
+    out = []
+    for d in Division.query.filter_by(active=True, board_type="pipeline").order_by(Division.sort_order, Division.name):
+        rows = []
+        for tpl in TaskTemplate.query.filter_by(division_id=d.id, active=True).order_by(TaskTemplate.name):
+            defs = tpl.stage_defs
+            if not defs:
+                continue
+            open_tasks = Task.query.filter(Task.template_id == tpl.id, Task.status.in_(OPEN_STATUSES)).all()
+            counts = [0] * (len(defs) + 1)
+            for t in open_tasks:
+                counts[t.stage_index + 1] += 1
+            rows.append({
+                "template": tpl,
+                "open": len(open_tasks),
+                "overdue": sum(1 for t in open_tasks if t.is_overdue(today)),
+                "stages": [("Not started", counts[0])] + [(s["name"], counts[i + 1]) for i, s in enumerate(defs[:-1])],
+            })
+        out.append({"division": d, "rows": rows})
+    return out

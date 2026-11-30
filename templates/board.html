@@ -3,7 +3,7 @@
 {% block title %}Month-end board{% endblock %}
 {% block content %}
 <div class="topbar">
-  <div><h1>Month-end board · {{ period_label(period) }}</h1><div class="muted">Every client against the monthly recurring work. Click a cell to update it.
+  <div><h1>{% for d in divisions if d.id == division_id and show_all %}{{ d.name }} · {% else %}Month-end board · {% endfor %}{{ period_label(period) }}</h1><div class="muted">Every client against the monthly recurring work. Click a cell to update it.
     {% if show_all %}<a href="{{ url_for('board', period=period, division=division_id or '') }}">Show month-end work only</a>
     {% elif hidden %}<a href="{{ url_for('board', period=period, division=division_id or '', all=1) }}">Also show {{ hidden }} year-end / once-off task{{ 's' if hidden != 1 }}</a>{% endif %}</div></div>
   <form class="actions" method="get">

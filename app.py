@@ -36,6 +36,7 @@ from models import (
     ROLES,
     STATUS_LABELS,
     STATUSES,
+    BOARD_TYPES,
     Client,
     ClientService,
     Division,
@@ -48,6 +49,7 @@ from models import (
     parse_period,
     period_label,
     period_str,
+    status_for_stage,
     utcnow,
 )
 from services import (
@@ -57,6 +59,8 @@ from services import (
     dashboard_data,
     ensure_period_generated,
     generate_tasks_for_period,
+    pipeline_columns,
+    pipeline_summary,
     status_change_error,
 )
 
@@ -71,14 +75,26 @@ def _migrate(app):
     """Add columns introduced after the first release to an existing database."""
     from sqlalchemy import inspect, text
 
-    cols = {c["name"] for c in inspect(db.engine).get_columns("task_template")}
-    if "show_on_board" not in cols:
+    new_columns = [
+        ("task_template", "show_on_board", "BOOLEAN DEFAULT TRUE"),
+        ("task_template", "stages", "TEXT DEFAULT ''"),
+        ("task", "stage", "VARCHAR(120)"),
+        ("task_update", "new_stage", "VARCHAR(120)"),
+        ("division", "board_type", "VARCHAR(20) DEFAULT 'monthly'"),
+        ("client", "anniversary_month", "INTEGER"),
+    ]
+    insp = inspect(db.engine)
+    existing = {t: {c["name"] for c in insp.get_columns(t)} for t in {n[0] for n in new_columns}}
+    for table, col, ddl in new_columns:
+        if col in existing[table]:
+            continue
         with db.engine.begin() as conn:
-            conn.execute(text("ALTER TABLE task_template ADD COLUMN show_on_board BOOLEAN DEFAULT TRUE"))
-        for t in TaskTemplate.query.all():
-            t.show_on_board = TaskTemplate.default_show_on_board(t.frequency, t.months)
-        db.session.commit()
-        app.logger.info("Migrated: added task_template.show_on_board")
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+        app.logger.info("Migrated: added %s.%s", table, col)
+        if (table, col) == ("task_template", "show_on_board"):
+            for t in TaskTemplate.query.all():
+                t.show_on_board = TaskTemplate.default_show_on_board(t.frequency, t.months)
+            db.session.commit()
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -247,6 +263,10 @@ def create_app(test_config: dict | None = None) -> Flask:
             "today": today(),
             "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
+            "nav_workflows": (
+                Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
+                if g.get("user") else []
+            ),
         }
 
     @app.template_filter("dt")
@@ -361,6 +381,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             division_id=division_id,
             my_tasks=my_tasks,
             to_review=to_review,
+            pipelines=pipeline_summary(today()),
             **data,
         )
 
@@ -518,6 +539,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("Please add a note describing what is outstanding from the client.", "error")
             return redirect(url_for("task_detail", task_id=t.id))
         old = t.status
+        if new_status != old and t.stage_defs:
+            if new_status == "completed":
+                t.stage = t.stage_defs[-1]["name"]
+            elif new_status == "not_started":
+                t.stage = None
         if new_status != old:
             t.status = new_status
             if new_status in DONE_STATUSES:
@@ -533,6 +559,80 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.session.commit()
         flash(f"“{t.title}” updated to {t.status_label}." if new_status != old else "Note added.", "success")
         return redirect(back)
+
+    @app.route("/tasks/<int:task_id>/stage", methods=["POST"])
+    @login_required
+    def task_stage(task_id):
+        """Move an annual-workflow job to another pipeline stage."""
+        t = get_task_or_404(task_id)
+        if not can_edit_task(g.user, t):
+            abort(403)
+        defs = t.stage_defs
+        back = safe_next(request.form.get("next")) if request.form.get("next") else url_for("task_detail", task_id=t.id)
+        try:
+            idx = int(request.form.get("stage", ""))
+        except ValueError:
+            abort(400)
+        if not defs or not -1 <= idx < len(defs):
+            abort(400)
+        comment = (request.form.get("comment") or "").strip()
+        new_status = status_for_stage(defs, idx)
+        err = status_change_error(g.user, t, new_status)
+        if err:
+            flash(err.replace("“In review”", "a review stage"), "error")
+            return redirect(back)
+        if idx == t.stage_index and not comment:
+            return redirect(back)
+        old_status, old_stage = t.status, t.stage
+        t.stage = defs[idx]["name"] if idx >= 0 else None
+        t.status = new_status
+        if new_status in DONE_STATUSES and old_status not in DONE_STATUSES:
+            t.completed_at, t.completed_by_id = utcnow(), g.user.id
+        elif new_status not in DONE_STATUSES:
+            t.completed_at, t.completed_by_id = None, None
+        moved = t.stage != old_stage
+        db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id,
+                                  old_status=old_status if new_status != old_status else None,
+                                  new_status=new_status if new_status != old_status else None,
+                                  new_stage=(t.stage or "Not started") if moved else None, comment=comment))
+        t.updated_at = utcnow()
+        db.session.commit()
+        who = t.client.name if t.client else t.title
+        flash(f"{who} moved to “{t.stage or 'Not started'}”." if moved else "Note added.", "success")
+        return redirect(back)
+
+    @app.route("/workflows/<int:division_id>")
+    @login_required
+    def workflow(division_id):
+        d = db.session.get(Division, division_id) or abort(404)
+        if not d.is_pipeline:
+            return redirect(url_for("board", division=d.id, all=1, period=request.args.get("period") or None))
+        ensure_period_generated(current_period())
+        templates = [tp for tp in TaskTemplate.query.filter_by(division_id=d.id, active=True).order_by(TaskTemplate.name)
+                     if tp.stage_defs]
+        if not templates:
+            return render_template("workflow.html", division=d, templates=[], tpl=None, columns=[], args=request.args,
+                                   users=[], counts={})
+        tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
+        show = request.args.get("show", "open")
+        q = Task.query.outerjoin(Client).filter(Task.template_id == tpl.id)
+        if show == "open":
+            q = q.filter(Task.status.in_(OPEN_STATUSES))
+        elif show == "done":
+            q = q.filter(Task.status.in_(DONE_STATUSES))
+        if request.args.get("assignee") == "me":
+            q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id))
+        elif request.args.get("assignee"):
+            q = q.filter(Task.assignee_id == int_or_none(request.args["assignee"]))
+        if request.args.get("q"):
+            like = f"%{request.args['q'].strip()}%"
+            q = q.filter(or_(Client.name.ilike(like), Client.code.ilike(like)))
+        tasks_ = q.order_by(Task.due_date.is_(None), Task.due_date, Client.name).limit(2000).all()
+        counts = {tp.id: Task.query.filter(Task.template_id == tp.id, Task.status.in_(OPEN_STATUSES)).count()
+                  for tp in templates}
+        return render_template("workflow.html", division=d, templates=templates, tpl=tpl,
+                               columns=pipeline_columns(tpl, tasks_), args=request.args, show=show,
+                               users=User.query.filter_by(active=True).order_by(User.name).all(), counts=counts)
 
     @app.route("/tasks/<int:task_id>/checklist", methods=["POST"])
     @login_required
@@ -714,6 +814,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         c.vat_number = f.get("vat_number", "").strip()
         c.paye_number = f.get("paye_number", "").strip()
         c.year_end_month = int_or_none(f.get("year_end_month")) or 2
+        c.anniversary_month = int_or_none(f.get("anniversary_month"))
         c.contact_name = f.get("contact_name", "").strip()
         c.contact_email = f.get("contact_email", "").strip()
         c.partner_id = int_or_none(f.get("partner_id"))
@@ -825,6 +926,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         t.checklist = f.get("checklist", "")
         t.active = f.get("active") == "on"
         t.show_on_board = f.get("show_on_board") == "on"
+        t.stages = "\n".join(l.strip() for l in f.get("stages", "").splitlines() if l.strip())
 
     @app.route("/templates/new", methods=["GET", "POST"])
     @manager_required
@@ -867,6 +969,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             d.description = f.get("description", "").strip()
             d.head_id = int_or_none(f.get("head_id"))
             d.sort_order = int_or_none(f.get("sort_order")) or 0
+            d.board_type = f.get("board_type") if f.get("board_type") in dict(BOARD_TYPES) else "monthly"
             d.active = f.get("active") == "on" if did else True
             if not d.name:
                 flash("Division name is required.", "error")
@@ -883,7 +986,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("divisions"))
         return render_template("divisions.html",
                                divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
-                               users=User.query.filter_by(active=True).order_by(User.name).all())
+                               users=User.query.filter_by(active=True).order_by(User.name).all(),
+                               board_types=BOARD_TYPES)
 
     @app.route("/users", methods=["GET", "POST"])
     @admin_required

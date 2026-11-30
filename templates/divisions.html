@@ -1,15 +1,16 @@
 {% extends 'base.html' %}
 {% block title %}Divisions{% endblock %}
 {% block content %}
-<div class="topbar"><div><h1>Divisions</h1><div class="muted">Departments shown on the dashboard. Each recurring task belongs to one division.</div></div></div>
+<div class="topbar"><div><h1>Workflows &amp; divisions</h1><div class="muted">Each workflow appears in the menu. Monthly workflows use the month-end board; annual ones use a stage pipeline per client.</div></div></div>
 <div class="stack" style="max-width:980px">
 {% for d in divisions %}
   <form method="post" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="id" value="{{ d.id }}">
-    <div class="form-grid" style="grid-template-columns:2fr 2fr 1fr 80px auto;align-items:end">
+    <div class="form-grid" style="grid-template-columns:1.5fr 2fr 1fr 1.3fr 70px auto;align-items:end">
       <label class="field">Name<input type="text" name="name" value="{{ d.name }}" required></label>
       <label class="field">Description<input type="text" name="description" value="{{ d.description or '' }}"></label>
       <label class="field">Head<select name="head_id"><option value="">—</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if d.head_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+      <label class="field">Board<select name="board_type">{% for k, l in board_types %}<option value="{{ k }}" {{ 'selected' if d.board_type == k }}>{{ l }}</option>{% endfor %}</select></label>
       <label class="field">Order<input type="number" name="sort_order" value="{{ d.sort_order }}"></label>
       <div style="display:flex;gap:10px;align-items:center"><label class="check"><input type="checkbox" name="active" {{ 'checked' if d.active }}> Active</label><button class="btn sm">Save</button></div>
     </div>
@@ -18,10 +19,11 @@
   <form method="post" class="card">
     <h2>Add division</h2>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="form-grid" style="grid-template-columns:2fr 2fr 1fr 80px auto;align-items:end">
+    <div class="form-grid" style="grid-template-columns:1.5fr 2fr 1fr 1.3fr 70px auto;align-items:end">
       <label class="field">Name<input type="text" name="name" required placeholder="e.g. Advisory"></label>
       <label class="field">Description<input type="text" name="description"></label>
       <label class="field">Head<select name="head_id"><option value="">—</option>{% for u in users %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select></label>
+      <label class="field">Board<select name="board_type">{% for k, l in board_types %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
       <label class="field">Order<input type="number" name="sort_order" value="{{ divisions|length }}"></label>
       <div><button class="btn primary sm">Add</button></div>
     </div>

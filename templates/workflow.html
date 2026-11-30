@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import due, person with context %}
+{% block title %}{{ division.name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>{{ division.name }}</h1><div class="muted">{{ division.description }}</div></div>
+  <div class="actions"><a class="btn" href="{{ url_for('templates_list') }}">Edit stages</a></div>
+</div>
+
+{% if not tpl %}
+  <div class="card empty">This workflow has no recurring tasks with stages yet. A manager can add stages under <a href="{{ url_for('templates_list') }}">Recurring tasks</a>.</div>
+{% else %}
+{% if templates|length > 1 %}
+<div class="tabs" role="tablist">
+  {% for tp in templates %}<a role="tab" class="tab {{ 'active' if tp.id == tpl.id }}" href="{{ url_for('workflow', division_id=division.id, t=tp.id, show=show) }}">{{ tp.name }} <span class="tag">{{ counts[tp.id] }}</span></a>{% endfor %}
+</div>
+{% endif %}
+
+<form class="filters" method="get">
+  <input type="hidden" name="t" value="{{ tpl.id }}">
+  <input type="search" name="q" value="{{ args.get('q','') }}" placeholder="Search client…" aria-label="Search client">
+  <select name="show" aria-label="Show"><option value="open">Open jobs</option><option value="done" {{ 'selected' if show=='done' }}>Completed</option><option value="all" {{ 'selected' if show=='all' }}>All</option></select>
+  <select name="assignee" aria-label="Assignee"><option value="">Anyone</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>
+  <button class="btn">Filter</button>
+  <span class="small muted">{{ tpl.schedule_text }}</span>
+</form>
+
+<div class="kanban" style="--cols: {{ columns|length }}">
+  {% for col in columns %}
+  <section class="kcol" aria-label="{{ col.name }}">
+    <header><span class="kname">{% if col.kind == 'client' %}<span class="dot s-awaiting_client" title="Waiting on client"></span>{% elif col.kind == 'review' %}<span class="dot s-review" title="With reviewer"></span>{% elif loop.last %}<span class="dot s-completed" title="Done"></span>{% elif col.index < 0 %}<span class="dot s-not_started"></span>{% else %}<span class="dot s-in_progress"></span>{% endif %}{{ col.name }}</span><span class="kcount">{{ col.tasks|length }}</span></header>
+    <div class="kcards">
+    {% for t in col.tasks %}
+      <article class="kcard {{ 'is-overdue' if t.is_overdue(today) }}">
+        <a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
+        <div class="cell-sub">{% if t.client %}YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][t.client.year_end_month or 2] }} · {% endif %}opened {{ period_label(t.period) }}</div>
+        <div class="kmeta"><span class="small">{{ person(t.assignee) }}</span><span class="small">{{ due(t) }}</span></div>
+        {% if can_edit_task(t) %}
+          {% set nxt = col.index + 1 %}
+          {% if nxt < (columns|length - 1) %}
+          <form method="post" action="{{ url_for('task_stage', task_id=t.id) }}" class="knext">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+            <input type="hidden" name="stage" value="{{ nxt }}">
+            <button class="btn sm" title="Move to {{ columns[nxt + 1].name }}">Next: {{ columns[nxt + 1].name }} →</button>
+          </form>
+          {% endif %}
+        {% endif %}
+      </article>
+    {% else %}<div class="kempty">—</div>{% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

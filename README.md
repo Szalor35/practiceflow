@@ -13,7 +13,8 @@ lets staff post status updates, and gives each division and management a live da
 | **My work** | Each person's open tasks, as preparer or reviewer. |
 | **Tasks** | Filter, search, quick or bulk status changes, bulk reassignment and CSV export. |
 | **Task page** | Status update with a note, a checklist, a full history of who changed what and when, and reassignment or due-date changes for managers. |
-| **Month-end board** | A grid of clients against tasks for a month, so you can see at a glance what is still outstanding. |
+| **Month-end board** | A grid of clients against the monthly work (Accounting and Payroll), so you can see at a glance what is still outstanding. |
+| **Workflows** | Five workflows in the menu. **Accounting** (bookkeeping, bank recs, management accounts, VAT201) and **Payroll** (payroll run, EMP201, EMP501) are monthly. **Annual Financials**, **Taxation** (ITR14/ITR12 and provisional tax) and **Secretarial** (CIPC annual return) are stage pipelines. Each client job moves through stages, for example *Year-end info requested → Info received → TB finalised → AFS drafted → Manager review → Partner review → Sent to client → Signed & issued*, shown as a board with a column for each stage. |
 | **Clients** | Tax, VAT and PAYE numbers and the year-end. Tick which recurring services you do for each client and pick the preparer and reviewer. |
 | **Recurring tasks** | The firm's compliance calendar. A task can run monthly, in specific months (for example bi-monthly VAT), or N months after each client's year-end (provisional tax, ITR14, AFS). Each one has a due-day rule and a checklist. |
 | **Monthly roll-over** | Creates each month's tasks automatically. You can run it again safely because it never makes duplicates. |
@@ -21,8 +22,10 @@ lets staff post status updates, and gives each division and management a live da
 
 Roles: **Staff**, **Manager** (signs off reviews, manages clients, templates and reassignment) and **Admin** (also manages divisions and staff).
 
-The app comes with default divisions (Accounting & Bookkeeping, Payroll, Taxation, Financial Statements and Secretarial) and
-South African compliance tasks (EMP201, EMP501, VAT201, IRP6, ITR14/ITR12, AFS and the CIPC annual return).
+The app comes with five default workflows (Accounting, Payroll, Annual Financials, Taxation and Secretarial) and
+South African compliance tasks (VAT201, EMP201, EMP501, IRP6, ITR14/ITR12, AFS and the CIPC annual return).
+You edit pipeline stages under *Recurring tasks*, with one stage per line. Add `| client` to a stage that waits on the client
+or `| review` to a review stage. The last stage means the job is done. Only the reviewer or a manager can move a job to that final stage.
 **Check the due-day rules against the current SARS calendar and adjust them under *Recurring tasks*.**
 
 ---
