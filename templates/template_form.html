@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'New recurring task' if is_new else tpl.name }}{% endblock %}
+{% block content %}
+<div class="topbar"><div><div class="small"><a href="{{ url_for('templates_list') }}">← Recurring tasks</a></div><h1>{{ 'New recurring task' if is_new else 'Edit ' ~ tpl.name }}</h1></div></div>
+<form method="post" class="card" style="max-width:820px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <label class="field full">Name<input type="text" name="name" required value="{{ tpl.name or '' }}" placeholder="e.g. VAT201 return"></label>
+    <label class="field">Division<select name="division_id" required>{% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if tpl.division_id == d.id }}>{{ d.name }}</option>{% endfor %}</select></label>
+    <label class="field">How often<select name="frequency" id="freq">{% for k, l in frequencies %}<option value="{{ k }}" {{ 'selected' if tpl.frequency == k }}>{{ l }}</option>{% endfor %}</select></label>
+    <label class="field full" id="months-field">Months<input type="text" name="months" value="{{ tpl.months or '' }}" placeholder="e.g. 2,4,6,8,10,12">
+      <span class="help">Specific calendar months: month numbers (1 = Jan). Year-end based: months after each client's year-end (e.g. 6,12 for provisional tax).</span></label>
+    <label class="field">Due on day<input type="number" min="1" max="31" name="due_day" value="{{ tpl.due_day or 25 }}"><span class="help">31 = last day of the month</span></label>
+    <label class="field">Due in<select name="due_month_offset">{% for i in range(0,7) %}<option value="{{ i }}" {{ 'selected' if (tpl.due_month_offset or 0) == i }}>{{ 'the same month as the work' if i == 0 else ('the following month' if i == 1 else i ~ ' months later') }}</option>{% endfor %}</select><span class="help">e.g. November EMP201 is due 7 December → day 7, following month</span></label>
+    <label class="field full">Description / instructions<textarea name="description">{{ tpl.description or '' }}</textarea></label>
+    <label class="field full">Checklist <span class="help">One step per line. Each task gets its own copy to tick off.</span><textarea name="checklist" rows="6">{{ tpl.checklist or '' }}</textarea></label>
+    <label class="check"><input type="checkbox" name="requires_review" {{ 'checked' if tpl.requires_review }}> Requires reviewer sign-off</label>
+    <label class="check"><input type="checkbox" name="active" {{ 'checked' if tpl.active }}> Active</label>
+  </div>
+  <div style="margin-top:14px"><button class="btn primary">Save</button></div>
+</form>
+{% endblock %}
+{% block scripts %}<script>
+const f = document.getElementById('freq'), m = document.getElementById('months-field');
+function u() { m.style.display = f.value === 'monthly' ? 'none' : ''; } f.addEventListener('change', u); u();
+</script>{% endblock %}

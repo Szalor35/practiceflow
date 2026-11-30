@@ -1,0 +1,60 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import status_badge, due, person with context %}
+{% block title %}{{ client.name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><div class="small"><a href="{{ url_for('clients') }}">← Clients</a></div><h1>{{ client.name }}</h1>
+    <div class="muted">{{ client.code or '' }} · {{ client.entity_type }} · Year-end {{ ['','January','February','March','April','May','June','July','August','September','October','November','December'][client.year_end_month or 2] }}{% if not client.active %} · <b>Inactive</b>{% endif %}</div></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('task_new', client=client.id) }}">+ One-off task</a>
+    {% if g.user.is_manager %}<a class="btn" href="{{ url_for('client_edit', client_id=client.id) }}">Edit details</a>{% endif %}
+  </div>
+</div>
+<div class="grid g-main">
+  <div class="stack">
+    <section class="card flush">
+      <div class="card-head" style="padding:16px 18px 0"><h2>Recurring services</h2><span class="small muted">Tick what you do for this client and who does it</span></div>
+      <form method="post" action="{{ url_for('client_services', client_id=client.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="table-wrap"><table>
+          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>Preparer</th><th>Reviewer</th></tr></thead>
+          <tbody>
+          {% set ns = namespace(div=None) %}
+          {% for tpl in templates %}
+            {% if ns.div != tpl.division_id %}{% set ns.div = tpl.division_id %}<tr><td colspan="4" style="background:var(--surface-2)"><h3 style="margin:0">{{ tpl.division.name }}</h3></td></tr>{% endif %}
+            {% set s = services.get(tpl.id) %}{% set on = s and s.active %}
+            <tr><td><input type="checkbox" name="svc_{{ tpl.id }}" id="svc_{{ tpl.id }}" {{ 'checked' if on }} {{ 'disabled' if not g.user.is_manager }}></td>
+              <td><label for="svc_{{ tpl.id }}" class="cell-title">{{ tpl.name }}</label><div class="cell-sub">{{ tpl.schedule_text }}</div></td>
+              <td><select name="assignee_{{ tpl.id }}" aria-label="Preparer" {{ 'disabled' if not g.user.is_manager }}><option value="">Unassigned</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
+              <td>{% if tpl.requires_review %}<select name="reviewer_{{ tpl.id }}" aria-label="Reviewer" {{ 'disabled' if not g.user.is_manager }}><option value="">—</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td></tr>
+          {% else %}<tr><td colspan="4" class="empty">No recurring tasks defined yet.</td></tr>{% endfor %}
+          </tbody></table></div>
+        {% if g.user.is_manager %}<div style="padding:12px 18px"><button class="btn primary">Save services</button> <span class="help">New services get this month's task immediately (if one falls due).</span></div>{% endif %}
+      </form>
+    </section>
+
+    <section class="card flush">
+      <div class="card-head" style="padding:16px 18px 0"><h2>Task history</h2><a class="small" href="{{ url_for('tasks', client=client.id, period='all') }}">Open in task list →</a></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Month</th><th>Task</th><th>Assignee</th><th>Due</th><th>Status</th></tr></thead>
+        <tbody>{% for t in history %}
+          <tr class="{{ 'is-overdue' if t.is_overdue(today) }}"><td class="num">{{ t.period }}</td><td><a href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a></td><td>{{ person(t.assignee) }}</td><td>{{ due(t) }}</td><td>{{ status_badge(t) }}</td></tr>
+        {% else %}<tr><td colspan="5" class="empty">No tasks yet.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+  </div>
+  <div class="stack">
+    <section class="card"><h2>Details</h2>
+      <dl class="props">
+        <dt>Reg. no.</dt><dd>{{ client.registration_number or '—' }}</dd>
+        <dt>Tax no.</dt><dd>{{ client.tax_number or '—' }}</dd>
+        <dt>VAT no.</dt><dd>{{ client.vat_number or '—' }}</dd>
+        <dt>PAYE ref.</dt><dd>{{ client.paye_number or '—' }}</dd>
+        <dt>Partner</dt><dd>{{ client.partner.display_name if client.partner else '—' }}</dd>
+        <dt>Contact</dt><dd>{{ client.contact_name or '—' }}{% if client.contact_email %}<br><a href="mailto:{{ client.contact_email }}">{{ client.contact_email }}</a>{% endif %}</dd>
+      </dl>
+      {% if client.notes %}<p class="small" style="white-space:pre-wrap">{{ client.notes }}</p>{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

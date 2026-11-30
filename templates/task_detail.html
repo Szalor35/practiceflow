@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import status_badge, status_badge_key, due, person, avatar with context %}
+{% block title %}{{ task.title }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <div class="small"><a href="{{ back }}">← Back</a></div>
+    <h1>{{ task.title }}</h1>
+    <div class="muted">{% if task.client %}<a href="{{ url_for('client_detail', client_id=task.client.id) }}">{{ task.client.name }}</a> · {% endif %}{{ task.division.name }} · {{ period_label(task.period) }}</div>
+  </div>
+  <div class="actions">{{ status_badge(task) }} {% if task.is_overdue(today) %}{{ due(task) }}{% endif %}</div>
+</div>
+{% set editable = can_edit_task(task) %}
+<div class="grid g-main">
+  <div class="stack">
+    {% if editable %}
+    <section class="card">
+      <h2>Update status</h2>
+      <form method="post" action="{{ url_for('task_status', task_id=task.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="status-picker" role="radiogroup" aria-label="Status">
+          {% for k, l in STATUSES %}<label><input type="radio" name="status" value="{{ k }}" {{ 'checked' if k == task.status }}>{{ status_badge_key(k) }}</label>{% endfor %}
+        </div>
+        <label class="field">Comment / status note
+          <textarea name="comment" placeholder="e.g. Submitted on eFiling, reference 12345 · or · Waiting for March bank statements"></textarea></label>
+        {% if task.reviewer and task.template and task.template.requires_review %}<p class="help">This task requires review: the preparer moves it to <b>In review</b>, then {{ task.reviewer.display_name }} (or a manager) marks it <b>Completed</b>.</p>{% endif %}
+        <div style="margin-top:10px"><button class="btn primary">Save update</button></div>
+      </form>
+    </section>
+    {% endif %}
+
+    {% if task.checklist %}
+    <section class="card">
+      {% set cp = task.checklist_progress %}
+      <div class="card-head"><h2>Checklist</h2><span class="small muted num">{{ cp[0] }}/{{ cp[1] }} done</span></div>
+      <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% for i in task.checklist %}<label><input type="checkbox" name="done" value="{{ loop.index0 }}" {{ 'checked' if i.done }} {{ 'disabled' if not editable }}><span>{{ i.item }}</span></label>{% endfor %}
+        {% if editable %}<button class="btn sm" style="margin-top:8px">Save checklist</button>{% endif %}
+      </form>
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>History</h2>
+      <ul class="timeline">
+      {% for u in task.updates %}
+        <li>{{ avatar(u.user) }}
+          <div class="body"><div><b>{{ u.user.display_name if u.user else 'System' }}</b>
+            {% if u.new_status %} changed status {% if u.old_status %}from {{ STATUS_LABELS.get(u.old_status, u.old_status) }} {% endif %}to <b>{{ STATUS_LABELS.get(u.new_status, u.new_status) }}</b>{% else %} added a note{% endif %}
+            <span class="muted small"> · {{ u.created_at|dt }}</span></div>
+            {% if u.comment %}<div class="comment">{{ u.comment }}</div>{% endif %}</div></li>
+      {% else %}<li class="empty">No updates yet.</li>{% endfor %}
+        <li><span class="avatar sm" style="background:var(--st-na)">·</span><div class="body muted small">Task created {{ task.created_at|dt }}</div></li>
+      </ul>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Details</h2>
+      <dl class="props">
+        <dt>Assignee</dt><dd>{{ person(task.assignee) }}</dd>
+        <dt>Reviewer</dt><dd>{{ person(task.reviewer) if task.reviewer else '—' }}</dd>
+        <dt>Due date</dt><dd>{{ due(task) }}{% if task.due_date and not task.is_overdue(today) %} <span class="muted">({{ task.due_date|d }})</span>{% endif %}</dd>
+        <dt>Priority</dt><dd>{{ task.priority|capitalize }}</dd>
+        <dt>Month</dt><dd>{{ period_label(task.period) }}</dd>
+        {% if task.completed_at %}<dt>Completed</dt><dd>{{ task.completed_at|dt }}{% if task.completed_by %} by {{ task.completed_by.display_name }}{% endif %}</dd>{% endif %}
+        {% if task.client %}
+        <dt>Tax no.</dt><dd>{{ task.client.tax_number or '—' }}</dd>
+        <dt>VAT no.</dt><dd>{{ task.client.vat_number or '—' }}</dd>
+        {% endif %}
+      </dl>
+      {% if task.template and task.template.description %}<p class="small muted" style="margin-top:12px">{{ task.template.description }}</p>{% endif %}
+      {% if task.notes %}<div class="comment small" style="margin-top:12px;white-space:pre-wrap;background:var(--surface-2);padding:8px 10px;border-radius:7px">{{ task.notes }}</div>{% endif %}
+    </section>
+
+    {% if can_manage_task(task) %}
+    <section class="card">
+      <h2>Manage</h2>
+      <form method="post" action="{{ url_for('task_edit', task_id=task.id) }}" class="stack" style="gap:10px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field">Assignee<select name="assignee_id"><option value="">Unassigned</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if u.id == task.assignee_id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+        <label class="field">Reviewer<select name="reviewer_id"><option value="">None</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if u.id == task.reviewer_id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+        <label class="field">Due date<input type="date" name="due_date" value="{{ task.due_date.isoformat() if task.due_date }}"></label>
+        <label class="field">Priority<select name="priority">{% for k, l in PRIORITIES %}<option value="{{ k }}" {{ 'selected' if k == task.priority }}>{{ l }}</option>{% endfor %}</select></label>
+        <label class="field">Internal notes<textarea name="notes">{{ task.notes or '' }}</textarea></label>
+        <div><button class="btn">Save changes</button></div>
+      </form>
+      <form method="post" action="{{ url_for('task_delete', task_id=task.id) }}" onsubmit="return confirm('Delete this task and its history?')" style="margin-top:12px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn sm danger">Delete task</button>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

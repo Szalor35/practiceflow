@@ -1,0 +1,25 @@
+{% macro status_badge(t) -%}
+<span class="badge s-{{ t.status }}"><span class="dot"></span>{{ t.status_label }}</span>
+{%- endmacro %}
+{% macro status_badge_key(key) -%}
+<span class="badge s-{{ key }}"><span class="dot"></span>{{ STATUS_LABELS[key] }}</span>
+{%- endmacro %}
+{% macro due(t) -%}
+{% if t.due_date %}{% if t.is_overdue(today) %}<span class="badge overdue" title="Overdue">⚠ {{ t.due_date|dshort }} · {{ (today - t.due_date).days }}d late</span>{% else %}<span class="num">{{ t.due_date|dshort }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}
+{%- endmacro %}
+{% macro person(u) -%}
+{% if u %}<span style="display:inline-flex;gap:6px;align-items:center">{% if u.picture %}<img class="avatar sm" src="{{ u.picture }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="avatar sm">{{ u.initials }}</span>{% endif %}{{ u.display_name }}</span>{% else %}<span class="muted">Unassigned</span>{% endif %}
+{%- endmacro %}
+{% macro stacked_bar(counts, total, label='') -%}
+{% if total %}
+<div class="bar" role="img" aria-label="{{ label }}: {% for k in ['completed','review','awaiting_client','in_progress','not_started','not_applicable'] if counts[k] %}{{ counts[k] }} {{ STATUS_LABELS[k] }}{{ ', ' if not loop.last }}{% endfor %}">
+{% for k in ['completed','not_applicable','review','awaiting_client','in_progress','not_started'] %}{% if counts[k] %}<div class="seg s-{{ k }}" style="flex:{{ counts[k] }}" data-tip="{{ label }}&#10;{{ STATUS_LABELS[k] }}: {{ counts[k] }} of {{ total }} ({{ (100*counts[k]/total)|round|int }}%)"></div>{% endif %}{% endfor %}
+</div>
+{% else %}<div class="bar empty"></div>{% endif %}
+{%- endmacro %}
+{% macro status_legend() -%}
+<div class="legend">{% for k in ['completed','review','awaiting_client','in_progress','not_started'] %}<span><span class="dot s-{{ k }}"></span>{{ STATUS_LABELS[k] }}</span>{% endfor %}</div>
+{%- endmacro %}
+{% macro avatar(u) -%}
+{% if u and u.picture %}<img class="avatar sm" src="{{ u.picture }}" alt="" referrerpolicy="no-referrer">{% elif u %}<span class="avatar sm">{{ u.initials }}</span>{% else %}<span class="avatar sm" style="background:var(--st-na)">·</span>{% endif %}
+{%- endmacro %}

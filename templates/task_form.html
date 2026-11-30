@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}New task{% endblock %}
+{% block content %}
+<div class="topbar"><div><div class="small"><a href="{{ url_for('tasks') }}">← Tasks</a></div><h1>New one-off task</h1>
+<div class="muted">For recurring monthly work, set up a <a href="{{ url_for('templates_list') }}">recurring task</a> and link it to clients instead.</div></div></div>
+<form method="post" class="card" style="max-width:760px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <label class="field full">Title<input type="text" name="title" required placeholder="e.g. SARS audit query – supporting documents"></label>
+    <label class="field">Client<select name="client_id"><option value="">Internal / no client</option>{% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if preset_client == c.id }}>{{ c.name }}</option>{% endfor %}</select></label>
+    <label class="field">Division<select name="division_id" required>{% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if g.user.division_id == d.id }}>{{ d.name }}</option>{% endfor %}</select></label>
+    <label class="field">Month<select name="period">{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select></label>
+    <label class="field">Due date<input type="date" name="due_date"></label>
+    <label class="field">Assignee<select name="assignee_id">{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if u.id == g.user.id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+    <label class="field">Reviewer<select name="reviewer_id"><option value="">None</option>{% for u in users %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select></label>
+    <label class="field">Priority<select name="priority">{% for k, l in PRIORITIES %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
+    <label class="field full">Checklist <span class="help">One step per line (optional)</span><textarea name="checklist"></textarea></label>
+    <label class="field full">Notes<textarea name="notes"></textarea></label>
+  </div>
+  <div style="margin-top:14px"><button class="btn primary">Create task</button></div>
+</form>
+{% endblock %}

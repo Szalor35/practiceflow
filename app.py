@@ -1,0 +1,950 @@
+"""PracticeFlow - monthly workflow tracker for accounting, tax and financial statement teams."""
+from __future__ import annotations
+
+import csv
+import io
+import os
+import secrets
+from datetime import date, datetime
+from functools import wraps
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import click
+from authlib.integrations.flask_client import OAuth
+from dotenv import load_dotenv
+from flask import (
+    Flask,
+    Response,
+    abort,
+    flash,
+    g,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from sqlalchemy import or_
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from models import (
+    DONE_STATUSES,
+    FREQUENCIES,
+    OPEN_STATUSES,
+    PRIORITIES,
+    ROLES,
+    STATUS_LABELS,
+    STATUSES,
+    Client,
+    ClientService,
+    Division,
+    GenerationLog,
+    Task,
+    TaskTemplate,
+    TaskUpdate,
+    User,
+    db,
+    parse_period,
+    period_label,
+    period_str,
+    utcnow,
+)
+from services import (
+    available_periods,
+    can_edit_task,
+    can_manage_task,
+    dashboard_data,
+    ensure_period_generated,
+    generate_tasks_for_period,
+    status_change_error,
+)
+
+load_dotenv()
+
+
+def _csv_env(name):
+    return [x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()]
+
+
+def create_app(test_config: dict | None = None) -> Flask:
+    app = Flask(__name__, instance_relative_config=True)
+    os.makedirs(app.instance_path, exist_ok=True)
+
+    db_url = os.environ.get("DATABASE_URL") or f"sqlite:///{os.path.join(app.instance_path, 'practiceflow.db')}"
+    if db_url.startswith("postgres://"):
+        db_url = db_url.replace("postgres://", "postgresql://", 1)
+
+    app.config.update(
+        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        SQLALCHEMY_DATABASE_URI=db_url,
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "1" if not os.environ.get("DEV_LOGIN") == "1" else "0") == "1",
+        PERMANENT_SESSION_LIFETIME=60 * 60 * 12,
+        GOOGLE_CLIENT_ID=os.environ.get("GOOGLE_CLIENT_ID", ""),
+        GOOGLE_CLIENT_SECRET=os.environ.get("GOOGLE_CLIENT_SECRET", ""),
+        ALLOWED_DOMAINS=_csv_env("ALLOWED_DOMAINS"),
+        ADMIN_EMAILS=_csv_env("ADMIN_EMAILS"),
+        DEV_LOGIN=os.environ.get("DEV_LOGIN") == "1",
+        FIRM_NAME=os.environ.get("FIRM_NAME", "PracticeFlow"),
+        TIMEZONE=os.environ.get("TIMEZONE", "Africa/Johannesburg"),
+    )
+    if test_config:
+        app.config.update(test_config)
+
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    db.init_app(app)
+
+    oauth = OAuth(app)
+    oauth.register(
+        name="google",
+        client_id=app.config["GOOGLE_CLIENT_ID"],
+        client_secret=app.config["GOOGLE_CLIENT_SECRET"],
+        server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+        client_kwargs={"scope": "openid email profile"},
+    )
+
+    with app.app_context():
+        db.create_all()
+
+    # ------------------------------------------------------------------ helpers
+    def today() -> date:
+        return datetime.now(ZoneInfo(app.config["TIMEZONE"])).date()
+
+    def current_period() -> str:
+        return period_str(today())
+
+    def login_required(view):
+        @wraps(view)
+        def wrapped(*a, **kw):
+            if g.user is None:
+                return redirect(url_for("login", next=request.full_path))
+            return view(*a, **kw)
+
+        return wrapped
+
+    def manager_required(view):
+        @wraps(view)
+        @login_required
+        def wrapped(*a, **kw):
+            if not g.user.is_manager:
+                abort(403)
+            return view(*a, **kw)
+
+        return wrapped
+
+    def admin_required(view):
+        @wraps(view)
+        @login_required
+        def wrapped(*a, **kw):
+            if not g.user.is_admin:
+                abort(403)
+            return view(*a, **kw)
+
+        return wrapped
+
+    def safe_next(target: str | None) -> str:
+        if target and urlparse(target).netloc == "" and target.startswith("/") and not target.startswith("//"):
+            return target
+        return url_for("dashboard")
+
+    def int_or_none(v):
+        try:
+            return int(v) if v not in (None, "") else None
+        except ValueError:
+            return None
+
+    def parse_date(v):
+        try:
+            return date.fromisoformat(v) if v else None
+        except ValueError:
+            return None
+
+    def valid_period(p):
+        try:
+            y, m = parse_period(p)
+            return 2000 <= y <= 2100 and 1 <= m <= 12
+        except (ValueError, AttributeError):
+            return False
+
+    def sign_in(user: User):
+        session.clear()
+        session.permanent = True
+        session["uid"] = user.id
+        user.last_login = utcnow()
+        db.session.commit()
+
+    def find_or_create_user(email: str, name: str, picture: str | None):
+        email = email.lower()
+        user = User.query.filter_by(email=email).first()
+        if user is None:
+            first_user = User.query.count() == 0
+            role = "admin" if (email in app.config["ADMIN_EMAILS"] or first_user) else "staff"
+            user = User(email=email, name=name or "", picture=picture, role=role)
+            db.session.add(user)
+        else:
+            if name:
+                user.name = name
+            if picture:
+                user.picture = picture
+            if email in app.config["ADMIN_EMAILS"]:
+                user.role = "admin"
+        db.session.commit()
+        return user
+
+    # ------------------------------------------------------------------ request hooks
+    @app.before_request
+    def load_user_and_csrf():
+        g.user = None
+        uid = session.get("uid")
+        if uid:
+            u = db.session.get(User, uid)
+            if u and u.active:
+                g.user = u
+            else:
+                session.clear()
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(32)
+        if request.method == "POST":
+            token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+            if not token or not secrets.compare_digest(token, session["csrf"]):
+                abort(400, "Invalid or missing form token - please reload the page and try again.")
+
+    @app.after_request
+    def security_headers(resp):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        return resp
+
+    @app.context_processor
+    def inject():
+        return {
+            "csrf_token": session.get("csrf", ""),
+            "firm_name": app.config["FIRM_NAME"],
+            "STATUSES": STATUSES,
+            "STATUS_LABELS": STATUS_LABELS,
+            "OPEN_STATUSES": OPEN_STATUSES,
+            "PRIORITIES": PRIORITIES,
+            "period_label": period_label,
+            "today": today(),
+            "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
+            "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
+        }
+
+    @app.template_filter("dt")
+    def fmt_dt(v):
+        if not v:
+            return ""
+        local = v.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(app.config["TIMEZONE"]))
+        return local.strftime("%d %b %Y %H:%M")
+
+    @app.template_filter("d")
+    def fmt_d(v):
+        return v.strftime("%d %b %Y") if v else ""
+
+    @app.template_filter("dshort")
+    def fmt_dshort(v):
+        return v.strftime("%d %b") if v else ""
+
+    # ------------------------------------------------------------------ auth
+    @app.route("/login")
+    def login():
+        if g.user:
+            return redirect(url_for("dashboard"))
+        session["next"] = safe_next(request.args.get("next"))
+        configured = bool(app.config["GOOGLE_CLIENT_ID"] and app.config["GOOGLE_CLIENT_SECRET"])
+        dev_users = User.query.filter_by(active=True).order_by(User.name).all() if app.config["DEV_LOGIN"] else []
+        return render_template("login.html", configured=configured, dev_login=app.config["DEV_LOGIN"], dev_users=dev_users)
+
+    @app.route("/auth/google")
+    def auth_google():
+        redirect_uri = url_for("auth_callback", _external=True)
+        kwargs = {"prompt": "select_account"}
+        if len(app.config["ALLOWED_DOMAINS"]) == 1:
+            kwargs["hd"] = app.config["ALLOWED_DOMAINS"][0]
+        return oauth.google.authorize_redirect(redirect_uri, **kwargs)
+
+    @app.route("/auth/callback")
+    def auth_callback():
+        nxt = session.get("next")
+        try:
+            token = oauth.google.authorize_access_token()
+        except Exception as exc:  # noqa: BLE001 - surface any OAuth failure to the user
+            app.logger.warning("Google sign-in failed: %s", exc)
+            flash("Google sign-in failed. Please try again.", "error")
+            return redirect(url_for("login"))
+        info = token.get("userinfo") or {}
+        email = (info.get("email") or "").lower()
+        if not email or not info.get("email_verified"):
+            flash("Your Google account email is not verified.", "error")
+            return redirect(url_for("login"))
+        domains = app.config["ALLOWED_DOMAINS"]
+        domain = email.rsplit("@", 1)[-1]
+        hd = (info.get("hd") or "").lower()
+        if not domains:
+            flash("Sign-in is disabled: ALLOWED_DOMAINS is not configured on the server.", "error")
+            return redirect(url_for("login"))
+        if domain not in domains or hd not in domains:
+            flash("Please sign in with your company Google Workspace account.", "error")
+            return redirect(url_for("login"))
+        user = find_or_create_user(email, info.get("name", ""), info.get("picture"))
+        if not user.active:
+            flash("Your account has been deactivated. Please contact an administrator.", "error")
+            return redirect(url_for("login"))
+        sign_in(user)
+        return redirect(safe_next(nxt))
+
+    @app.route("/auth/dev", methods=["POST"])
+    def auth_dev():
+        if not app.config["DEV_LOGIN"]:
+            abort(404)
+        email = (request.form.get("email") or "").strip().lower()
+        if "@" not in email:
+            flash("Enter an email address.", "error")
+            return redirect(url_for("login"))
+        user = find_or_create_user(email, request.form.get("name", "").strip(), None)
+        if not user.active:
+            flash("Account deactivated.", "error")
+            return redirect(url_for("login"))
+        nxt = session.get("next")
+        sign_in(user)
+        return redirect(safe_next(nxt))
+
+    @app.route("/logout", methods=["POST"])
+    def logout():
+        session.clear()
+        flash("You have been signed out.", "info")
+        return redirect(url_for("login"))
+
+    # ------------------------------------------------------------------ dashboard
+    @app.route("/")
+    @login_required
+    def dashboard():
+        ensure_period_generated(current_period())
+        period = request.args.get("period") or current_period()
+        if not valid_period(period):
+            period = current_period()
+        division_id = int_or_none(request.args.get("division"))
+        data = dashboard_data(period, today(), division_id)
+        my_tasks = (
+            Task.query.filter(Task.assignee_id == g.user.id, Task.status.in_(OPEN_STATUSES))
+            .order_by(Task.due_date.is_(None), Task.due_date)
+            .limit(8)
+            .all()
+        )
+        to_review = (
+            Task.query.filter(Task.reviewer_id == g.user.id, Task.status == "review").order_by(Task.due_date).all()
+        )
+        return render_template(
+            "dashboard.html",
+            period=period,
+            periods=available_periods(today()),
+            divisions=Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all(),
+            division_id=division_id,
+            my_tasks=my_tasks,
+            to_review=to_review,
+            **data,
+        )
+
+    # ------------------------------------------------------------------ tasks
+    def filtered_tasks():
+        a = request.args
+        q = Task.query.outerjoin(Client)
+        period = a.get("period", "")
+        if period == "" and not any(a.get(k) for k in ("overdue", "q", "client")):
+            period = current_period()
+        if period and period != "all" and valid_period(period):
+            q = q.filter(Task.period == period)
+        if a.get("division"):
+            q = q.filter(Task.division_id == int_or_none(a["division"]))
+        if a.get("status") == "open":
+            q = q.filter(Task.status.in_(OPEN_STATUSES))
+        elif a.get("status") == "done":
+            q = q.filter(Task.status.in_(DONE_STATUSES))
+        elif a.get("status") in STATUS_LABELS:
+            q = q.filter(Task.status == a["status"])
+        if a.get("assignee") == "me":
+            q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id))
+        elif a.get("assignee") == "none":
+            q = q.filter(Task.assignee_id.is_(None))
+        elif a.get("assignee"):
+            q = q.filter(Task.assignee_id == int_or_none(a["assignee"]))
+        if a.get("client"):
+            q = q.filter(Task.client_id == int_or_none(a["client"]))
+        if a.get("overdue"):
+            q = q.filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today())
+        if a.get("q"):
+            like = f"%{a['q'].strip()}%"
+            q = q.filter(or_(Task.title.ilike(like), Client.name.ilike(like), Client.code.ilike(like)))
+        sort = a.get("sort", "due")
+        order = {
+            "due": [Task.due_date.is_(None), Task.due_date, Client.name],
+            "client": [Client.name, Task.due_date],
+            "status": [Task.status, Task.due_date],
+            "updated": [Task.updated_at.desc()],
+        }.get(sort, [Task.due_date])
+        return q.order_by(*order), period
+
+    @app.route("/tasks")
+    @login_required
+    def tasks():
+        ensure_period_generated(current_period())
+        q, period = filtered_tasks()
+        items = q.limit(1000).all()
+        return render_template(
+            "tasks.html",
+            tasks=items,
+            period=period,
+            periods=available_periods(today()),
+            divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
+            users=User.query.filter_by(active=True).order_by(User.name).all(),
+            clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+            args=request.args,
+        )
+
+    @app.route("/tasks/export.csv")
+    @login_required
+    def tasks_export():
+        q, _ = filtered_tasks()
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["ID", "Period", "Client", "Client code", "Task", "Division", "Assignee", "Reviewer",
+                    "Status", "Priority", "Due date", "Overdue", "Completed at", "Completed by"])
+        t0 = today()
+        for t in q.all():
+            w.writerow([
+                t.id, t.period, t.client.name if t.client else "", t.client.code if t.client else "",
+                t.title, t.division.name, t.assignee.display_name if t.assignee else "",
+                t.reviewer.display_name if t.reviewer else "", t.status_label, t.priority,
+                t.due_date.isoformat() if t.due_date else "", "yes" if t.is_overdue(t0) else "",
+                fmt_dt(t.completed_at), t.completed_by.display_name if t.completed_by else "",
+            ])
+        return Response(buf.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename=tasks-{today().isoformat()}.csv"})
+
+    @app.route("/tasks/new", methods=["GET", "POST"])
+    @login_required
+    def task_new():
+        if request.method == "POST":
+            f = request.form
+            period = f.get("period") or current_period()
+            division_id = int_or_none(f.get("division_id"))
+            if not f.get("title", "").strip() or not division_id or not valid_period(period):
+                flash("Title, division and a valid period are required.", "error")
+                return redirect(url_for("task_new"))
+            if not g.user.is_manager and g.user.division_id and division_id != g.user.division_id:
+                abort(403)
+            t = Task(
+                title=f["title"].strip(),
+                period=period,
+                client_id=int_or_none(f.get("client_id")),
+                division_id=division_id,
+                assignee_id=int_or_none(f.get("assignee_id")) or g.user.id,
+                reviewer_id=int_or_none(f.get("reviewer_id")),
+                due_date=parse_date(f.get("due_date")),
+                priority=f.get("priority") if f.get("priority") in dict(PRIORITIES) else "normal",
+                notes=f.get("notes", ""),
+            )
+            t.checklist = [{"item": l.strip(), "done": False} for l in f.get("checklist", "").splitlines() if l.strip()]
+            db.session.add(t)
+            db.session.flush()
+            db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, new_status="not_started", comment="Task created"))
+            db.session.commit()
+            flash("Task created.", "success")
+            return redirect(url_for("task_detail", task_id=t.id))
+        return render_template(
+            "task_form.html",
+            period=current_period(),
+            periods=available_periods(today()),
+            divisions=Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all(),
+            users=User.query.filter_by(active=True).order_by(User.name).all(),
+            clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+            preset_client=int_or_none(request.args.get("client")),
+        )
+
+    def get_task_or_404(task_id):
+        t = db.session.get(Task, task_id)
+        if not t:
+            abort(404)
+        return t
+
+    @app.route("/tasks/<int:task_id>")
+    @login_required
+    def task_detail(task_id):
+        t = get_task_or_404(task_id)
+        return render_template(
+            "task_detail.html",
+            task=t,
+            users=User.query.filter_by(active=True).order_by(User.name).all(),
+            back=safe_next(request.args.get("back")) if request.args.get("back") else url_for("tasks"),
+        )
+
+    @app.route("/tasks/<int:task_id>/status", methods=["POST"])
+    @login_required
+    def task_status(task_id):
+        t = get_task_or_404(task_id)
+        if not can_edit_task(g.user, t):
+            abort(403)
+        new_status = request.form.get("status") or t.status
+        comment = (request.form.get("comment") or "").strip()
+        back = safe_next(request.form.get("next")) if request.form.get("next") else url_for("task_detail", task_id=t.id)
+        if new_status not in STATUS_LABELS:
+            abort(400)
+        if new_status == t.status and not comment:
+            return redirect(back)
+        err = status_change_error(g.user, t, new_status)
+        if err:
+            flash(err, "error")
+            return redirect(back)
+        if new_status == "awaiting_client" and not comment and new_status != t.status:
+            flash("Please add a note describing what is outstanding from the client.", "error")
+            return redirect(url_for("task_detail", task_id=t.id))
+        old = t.status
+        if new_status != old:
+            t.status = new_status
+            if new_status in DONE_STATUSES:
+                t.completed_at = utcnow()
+                t.completed_by_id = g.user.id
+            else:
+                t.completed_at = None
+                t.completed_by_id = None
+        db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id,
+                                  old_status=old if new_status != old else None,
+                                  new_status=new_status if new_status != old else None, comment=comment))
+        t.updated_at = utcnow()
+        db.session.commit()
+        flash(f"“{t.title}” updated to {t.status_label}." if new_status != old else "Note added.", "success")
+        return redirect(back)
+
+    @app.route("/tasks/<int:task_id>/checklist", methods=["POST"])
+    @login_required
+    def task_checklist(task_id):
+        t = get_task_or_404(task_id)
+        if not can_edit_task(g.user, t):
+            abort(403)
+        done = set(request.form.getlist("done"))
+        items = t.checklist
+        for i, item in enumerate(items):
+            item["done"] = str(i) in done
+        t.checklist = items
+        if t.status == "not_started" and done:
+            db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status="in_progress",
+                                      comment="Checklist started"))
+            t.status = "in_progress"
+        db.session.commit()
+        flash("Checklist saved.", "success")
+        return redirect(url_for("task_detail", task_id=t.id))
+
+    @app.route("/tasks/<int:task_id>/edit", methods=["POST"])
+    @login_required
+    def task_edit(task_id):
+        t = get_task_or_404(task_id)
+        if not can_manage_task(g.user, t):
+            abort(403)
+        f = request.form
+        changes = []
+        new_assignee = int_or_none(f.get("assignee_id"))
+        if new_assignee != t.assignee_id:
+            u = db.session.get(User, new_assignee) if new_assignee else None
+            changes.append(f"Assigned to {u.display_name if u else 'nobody'}")
+            t.assignee_id = new_assignee
+        new_reviewer = int_or_none(f.get("reviewer_id"))
+        if new_reviewer != t.reviewer_id:
+            u = db.session.get(User, new_reviewer) if new_reviewer else None
+            changes.append(f"Reviewer set to {u.display_name if u else 'nobody'}")
+            t.reviewer_id = new_reviewer
+        new_due = parse_date(f.get("due_date"))
+        if new_due != t.due_date:
+            changes.append(f"Due date changed to {fmt_d(new_due) or 'none'}")
+            t.due_date = new_due
+        if f.get("priority") in dict(PRIORITIES) and f["priority"] != t.priority:
+            changes.append(f"Priority set to {f['priority']}")
+            t.priority = f["priority"]
+        if "notes" in f and f["notes"] != (t.notes or ""):
+            t.notes = f["notes"]
+            changes.append("Notes updated")
+        if changes:
+            db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, comment="; ".join(changes)))
+            db.session.commit()
+            flash("Task updated.", "success")
+        return redirect(url_for("task_detail", task_id=t.id))
+
+    @app.route("/tasks/<int:task_id>/delete", methods=["POST"])
+    @login_required
+    def task_delete(task_id):
+        t = get_task_or_404(task_id)
+        if not can_manage_task(g.user, t):
+            abort(403)
+        db.session.delete(t)
+        db.session.commit()
+        flash("Task deleted.", "success")
+        return redirect(url_for("tasks"))
+
+    @app.route("/tasks/bulk", methods=["POST"])
+    @login_required
+    def tasks_bulk():
+        ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
+        new_status = request.form.get("status")
+        assignee = request.form.get("assignee_id")
+        back = safe_next(request.form.get("next"))
+        if not ids:
+            flash("Select at least one task.", "error")
+            return redirect(back)
+        updated, skipped = 0, 0
+        for t in Task.query.filter(Task.id.in_(ids)).all():
+            if new_status in STATUS_LABELS and new_status != t.status:
+                if not can_edit_task(g.user, t) or status_change_error(g.user, t, new_status):
+                    skipped += 1
+                    continue
+                db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status=new_status,
+                                          comment="Bulk update"))
+                t.status = new_status
+                if new_status in DONE_STATUSES:
+                    t.completed_at, t.completed_by_id = utcnow(), g.user.id
+                else:
+                    t.completed_at, t.completed_by_id = None, None
+                updated += 1
+            elif assignee and can_manage_task(g.user, t):
+                aid = int_or_none(assignee) if assignee != "none" else None
+                if aid != t.assignee_id:
+                    u = db.session.get(User, aid) if aid else None
+                    db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id,
+                                              comment=f"Assigned to {u.display_name if u else 'nobody'} (bulk)"))
+                    t.assignee_id = aid
+                    updated += 1
+            else:
+                skipped += 1
+        db.session.commit()
+        msg = f"{updated} task(s) updated."
+        if skipped:
+            msg += f" {skipped} skipped (no permission, unchanged, or need review first)."
+        flash(msg, "success" if updated else "error")
+        return redirect(back)
+
+    # ------------------------------------------------------------------ month-end board
+    @app.route("/board")
+    @login_required
+    def board():
+        ensure_period_generated(current_period())
+        period = request.args.get("period") or current_period()
+        if not valid_period(period):
+            period = current_period()
+        divisions = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
+        division_id = int_or_none(request.args.get("division"))
+        q = Task.query.filter(Task.period == period, Task.client_id.isnot(None))
+        if division_id:
+            q = q.filter(Task.division_id == division_id)
+        tasks_ = q.all()
+        cells = {}
+        for t in tasks_:
+            key = t.template_id or f"adhoc-{t.title}"
+            cells.setdefault((t.client_id, key), []).append(t)
+        columns = {}
+        for t in tasks_:
+            key = t.template_id or f"adhoc-{t.title}"
+            columns.setdefault(key, (t.division.sort_order, t.division.name, t.title))
+        cols = sorted(columns.items(), key=lambda kv: kv[1])
+        clients_ = sorted({t.client for t in tasks_}, key=lambda c: c.name)
+        return render_template("board.html", period=period, periods=available_periods(today()),
+                               divisions=divisions, division_id=division_id, cols=cols, clients=clients_, cells=cells)
+
+    # ------------------------------------------------------------------ clients
+    @app.route("/clients")
+    @login_required
+    def clients():
+        show = request.args.get("show", "active")
+        q = Client.query
+        if show == "active":
+            q = q.filter_by(active=True)
+        elif show == "inactive":
+            q = q.filter_by(active=False)
+        if request.args.get("q"):
+            like = f"%{request.args['q'].strip()}%"
+            q = q.filter(or_(Client.name.ilike(like), Client.code.ilike(like), Client.tax_number.ilike(like),
+                             Client.vat_number.ilike(like)))
+        items = q.order_by(Client.name).all()
+        open_counts = dict(
+            db.session.query(Task.client_id, db.func.count(Task.id))
+            .filter(Task.status.in_(OPEN_STATUSES)).group_by(Task.client_id).all()
+        )
+        overdue_counts = dict(
+            db.session.query(Task.client_id, db.func.count(Task.id))
+            .filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today()).group_by(Task.client_id).all()
+        )
+        return render_template("clients.html", clients=items, show=show, open_counts=open_counts,
+                               overdue_counts=overdue_counts, args=request.args)
+
+    def save_client_from_form(c: Client):
+        f = request.form
+        c.name = f.get("name", "").strip()
+        c.code = f.get("code", "").strip() or None
+        c.entity_type = f.get("entity_type", "").strip()
+        c.registration_number = f.get("registration_number", "").strip()
+        c.tax_number = f.get("tax_number", "").strip()
+        c.vat_number = f.get("vat_number", "").strip()
+        c.paye_number = f.get("paye_number", "").strip()
+        c.year_end_month = int_or_none(f.get("year_end_month")) or 2
+        c.contact_name = f.get("contact_name", "").strip()
+        c.contact_email = f.get("contact_email", "").strip()
+        c.partner_id = int_or_none(f.get("partner_id"))
+        c.notes = f.get("notes", "")
+        c.active = f.get("active") == "on"
+
+    def client_form(c, is_new):
+        return render_template("client_form.html", client=c, is_new=is_new,
+                               users=User.query.filter_by(active=True).order_by(User.name).all())
+
+    @app.route("/clients/new", methods=["GET", "POST"])
+    @manager_required
+    def client_new():
+        c = Client(active=True, year_end_month=2)
+        if request.method == "POST":
+            save_client_from_form(c)
+            if not c.name:
+                flash("Client name is required.", "error")
+                return client_form(c, True)
+            if c.code and Client.query.filter_by(code=c.code).first():
+                flash("That client code is already in use.", "error")
+                return client_form(c, True)
+            db.session.add(c)
+            db.session.commit()
+            flash("Client added. Now choose which recurring services apply.", "success")
+            return redirect(url_for("client_detail", client_id=c.id))
+        return client_form(c, True)
+
+    @app.route("/clients/<int:client_id>/edit", methods=["GET", "POST"])
+    @manager_required
+    def client_edit(client_id):
+        c = db.session.get(Client, client_id) or abort(404)
+        if request.method == "POST":
+            code_before = c.code
+            save_client_from_form(c)
+            if not c.name:
+                flash("Client name is required.", "error")
+                return client_form(c, False)
+            if c.code and c.code != code_before and Client.query.filter(Client.code == c.code, Client.id != c.id).first():
+                db.session.rollback()
+                flash("That client code is already in use.", "error")
+                return redirect(url_for("client_edit", client_id=client_id))
+            db.session.commit()
+            flash("Client saved.", "success")
+            return redirect(url_for("client_detail", client_id=c.id))
+        return client_form(c, False)
+
+    @app.route("/clients/<int:client_id>")
+    @login_required
+    def client_detail(client_id):
+        c = db.session.get(Client, client_id) or abort(404)
+        templates = TaskTemplate.query.filter_by(active=True).join(Division).order_by(Division.sort_order, Division.name, TaskTemplate.name).all()
+        services = {s.template_id: s for s in c.services}
+        history = Task.query.filter_by(client_id=c.id).order_by(Task.period.desc(), Task.due_date).limit(200).all()
+        return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
+                               users=User.query.filter_by(active=True).order_by(User.name).all())
+
+    @app.route("/clients/<int:client_id>/services", methods=["POST"])
+    @manager_required
+    def client_services(client_id):
+        c = db.session.get(Client, client_id) or abort(404)
+        f = request.form
+        existing = {s.template_id: s for s in c.services}
+        touched = []
+        for tpl in TaskTemplate.query.filter_by(active=True).all():
+            on = f.get(f"svc_{tpl.id}") == "on"
+            assignee = int_or_none(f.get(f"assignee_{tpl.id}"))
+            reviewer = int_or_none(f.get(f"reviewer_{tpl.id}"))
+            s = existing.get(tpl.id)
+            if on:
+                if s is None:
+                    s = ClientService(client_id=c.id, template_id=tpl.id)
+                    db.session.add(s)
+                s.active = True
+                s.assignee_id = assignee
+                s.reviewer_id = reviewer
+                db.session.flush()
+                touched.append(s.id)
+            elif s is not None:
+                s.active = False
+        db.session.commit()
+        created = generate_tasks_for_period(current_period(), g.user, service_ids=touched) if touched else 0
+        flash(f"Services saved.{f' {created} task(s) created for this month.' if created else ''}", "success")
+        return redirect(url_for("client_detail", client_id=c.id))
+
+    # ------------------------------------------------------------------ templates
+    @app.route("/templates")
+    @login_required
+    def templates_list():
+        tpls = TaskTemplate.query.join(Division).order_by(Division.sort_order, Division.name, TaskTemplate.name).all()
+        usage = dict(db.session.query(ClientService.template_id, db.func.count(ClientService.id))
+                     .filter(ClientService.active.is_(True)).group_by(ClientService.template_id).all())
+        return render_template("templates_list.html", templates=tpls, usage=usage)
+
+    def template_form(t, is_new):
+        return render_template("template_form.html", tpl=t, is_new=is_new, frequencies=FREQUENCIES,
+                               divisions=Division.query.order_by(Division.sort_order, Division.name).all())
+
+    def save_template_from_form(t: TaskTemplate):
+        f = request.form
+        t.name = f.get("name", "").strip()
+        t.division_id = int_or_none(f.get("division_id"))
+        t.description = f.get("description", "")
+        t.frequency = f.get("frequency") if f.get("frequency") in dict(FREQUENCIES) else "monthly"
+        t.months = f.get("months", "").strip()
+        t.due_day = max(1, min(31, int_or_none(f.get("due_day")) or 25))
+        t.due_month_offset = max(0, min(12, int_or_none(f.get("due_month_offset")) or 0))
+        t.requires_review = f.get("requires_review") == "on"
+        t.checklist = f.get("checklist", "")
+        t.active = f.get("active") == "on"
+
+    @app.route("/templates/new", methods=["GET", "POST"])
+    @manager_required
+    def template_new():
+        t = TaskTemplate(active=True, requires_review=True, frequency="monthly", due_day=25, due_month_offset=0)
+        if request.method == "POST":
+            save_template_from_form(t)
+            if not t.name or not t.division_id:
+                flash("Name and division are required.", "error")
+                return template_form(t, True)
+            db.session.add(t)
+            db.session.commit()
+            flash("Recurring task created. Link it to clients from each client's page.", "success")
+            return redirect(url_for("templates_list"))
+        return template_form(t, True)
+
+    @app.route("/templates/<int:tpl_id>/edit", methods=["GET", "POST"])
+    @manager_required
+    def template_edit(tpl_id):
+        t = db.session.get(TaskTemplate, tpl_id) or abort(404)
+        if request.method == "POST":
+            save_template_from_form(t)
+            if not t.name or not t.division_id:
+                flash("Name and division are required.", "error")
+                return template_form(t, False)
+            db.session.commit()
+            flash("Recurring task saved. Changes apply to tasks generated from now on.", "success")
+            return redirect(url_for("templates_list"))
+        return template_form(t, False)
+
+    # ------------------------------------------------------------------ admin: divisions, users, generation
+    @app.route("/divisions", methods=["GET", "POST"])
+    @admin_required
+    def divisions():
+        if request.method == "POST":
+            f = request.form
+            did = int_or_none(f.get("id"))
+            d = db.session.get(Division, did) if did else Division()
+            d.name = f.get("name", "").strip()
+            d.description = f.get("description", "").strip()
+            d.head_id = int_or_none(f.get("head_id"))
+            d.sort_order = int_or_none(f.get("sort_order")) or 0
+            d.active = f.get("active") == "on" if did else True
+            if not d.name:
+                flash("Division name is required.", "error")
+                return redirect(url_for("divisions"))
+            clash = Division.query.filter(Division.name == d.name, Division.id != (did or 0)).first()
+            if clash:
+                db.session.rollback()
+                flash("A division with that name already exists.", "error")
+                return redirect(url_for("divisions"))
+            if not did:
+                db.session.add(d)
+            db.session.commit()
+            flash("Division saved.", "success")
+            return redirect(url_for("divisions"))
+        return render_template("divisions.html",
+                               divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
+                               users=User.query.filter_by(active=True).order_by(User.name).all())
+
+    @app.route("/users", methods=["GET", "POST"])
+    @admin_required
+    def users():
+        if request.method == "POST":
+            f = request.form
+            if f.get("action") == "invite":
+                email = f.get("email", "").strip().lower()
+                domains = app.config["ALLOWED_DOMAINS"]
+                if "@" not in email or (domains and email.rsplit("@", 1)[-1] not in domains):
+                    flash("Enter a valid company email address.", "error")
+                    return redirect(url_for("users"))
+                if User.query.filter_by(email=email).first():
+                    flash("That person already has an account.", "error")
+                    return redirect(url_for("users"))
+                db.session.add(User(email=email, name=f.get("name", "").strip(),
+                                    role=f.get("role") if f.get("role") in ROLES else "staff",
+                                    division_id=int_or_none(f.get("division_id"))))
+                db.session.commit()
+                flash(f"{email} added. They can now sign in with Google.", "success")
+                return redirect(url_for("users"))
+            u = db.session.get(User, int_or_none(f.get("id"))) or abort(404)
+            role = f.get("role") if f.get("role") in ROLES else u.role
+            active = f.get("active") == "on"
+            if u.id == g.user.id and (role != "admin" or not active):
+                flash("You cannot remove your own admin access.", "error")
+                return redirect(url_for("users"))
+            u.role, u.active = role, active
+            u.division_id = int_or_none(f.get("division_id"))
+            if f.get("name") is not None:
+                u.name = f.get("name").strip() or u.name
+            db.session.commit()
+            flash(f"{u.display_name} updated.", "success")
+            return redirect(url_for("users"))
+        return render_template("users.html", users=User.query.order_by(User.active.desc(), User.name).all(),
+                               divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
+                               roles=ROLES)
+
+    @app.route("/generate", methods=["GET", "POST"])
+    @manager_required
+    def generate():
+        if request.method == "POST":
+            period = request.form.get("period", "")
+            if not valid_period(period):
+                flash("Choose a valid month.", "error")
+                return redirect(url_for("generate"))
+            n = generate_tasks_for_period(period, g.user)
+            flash(f"{n} new task(s) created for {period_label(period)}.", "success")
+            return redirect(url_for("tasks", period=period))
+        logs = GenerationLog.query.order_by(GenerationLog.created_at.desc()).limit(24).all()
+        return render_template("generate.html", logs=logs, periods=available_periods(today()), period=current_period())
+
+    # ------------------------------------------------------------------ errors
+    @app.errorhandler(403)
+    def forbidden(e):
+        return render_template("error.html", code=403, message="You don't have permission to do that."), 403
+
+    @app.errorhandler(404)
+    def not_found(e):
+        return render_template("error.html", code=404, message="That page doesn't exist."), 404
+
+    @app.errorhandler(400)
+    def bad_request(e):
+        return render_template("error.html", code=400, message=getattr(e, "description", "Bad request")), 400
+
+    # ------------------------------------------------------------------ CLI
+    @app.cli.command("generate")
+    @click.option("--period", default=None, help="YYYY-MM (default: current month)")
+    def cli_generate(period):
+        """Create this month's recurring tasks (run from a scheduler on the 1st)."""
+        p = period or current_period()
+        click.echo(f"{generate_tasks_for_period(p)} task(s) created for {p}")
+
+    @app.cli.command("seed")
+    @click.option("--demo", is_flag=True, help="Also create demo staff, clients and activity")
+    def cli_seed(demo):
+        """Load default divisions and South African compliance task templates."""
+        from seed import seed_defaults, seed_demo
+
+        seed_defaults()
+        click.echo("Default divisions and recurring tasks loaded.")
+        if demo:
+            seed_demo(today())
+            click.echo("Demo data loaded.")
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=int(os.environ.get("PORT", 5000)))

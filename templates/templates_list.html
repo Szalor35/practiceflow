@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Recurring tasks{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Recurring tasks</h1><div class="muted">The firm's compliance calendar. Each one is linked to clients on the client's page and becomes a task automatically each month it falls due.</div></div>
+  <div class="actions">{% if g.user.is_manager %}<a class="btn primary" href="{{ url_for('template_new') }}">+ New recurring task</a>{% endif %}</div></div>
+<div class="card flush"><div class="table-wrap"><table>
+  <thead><tr><th>Task</th><th>Division</th><th>Schedule</th><th class="hide-sm">Review</th><th class="right">Clients</th><th></th></tr></thead>
+  <tbody>{% for t in templates %}
+    <tr><td><span class="cell-title">{{ t.name }}</span>{% if not t.active %} <span class="tag">Inactive</span>{% endif %}{% if t.checklist_items %}<div class="cell-sub">{{ t.checklist_items|length }}-step checklist</div>{% endif %}</td>
+      <td><span class="tag">{{ t.division.name }}</span></td><td class="small">{{ t.schedule_text }}</td>
+      <td class="hide-sm">{{ 'Yes' if t.requires_review else 'No' }}</td><td class="right num">{{ usage.get(t.id, 0) }}</td>
+      <td class="right">{% if g.user.is_manager %}<a class="btn sm" href="{{ url_for('template_edit', tpl_id=t.id) }}">Edit</a>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="6" class="empty">No recurring tasks yet. Run <code>flask seed</code> to load the South African defaults, or add your own.</td></tr>{% endfor %}</tbody>
+</table></div></div>
+{% endblock %}

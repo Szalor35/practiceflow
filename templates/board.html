@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import status_legend with context %}
+{% block title %}Month-end board{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Month-end board · {{ period_label(period) }}</h1><div class="muted">Every client against every recurring task. Click a cell to update it.</div></div>
+  <form class="actions" method="get">
+    <select name="division" onchange="this.form.submit()" aria-label="Division"><option value="">All divisions</option>{% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if division_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>
+    <select name="period" onchange="this.form.submit()" aria-label="Month">{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select>
+  </form>
+</div>
+<div class="legend">
+  {% for k in ['completed','review','awaiting_client','in_progress','not_started','not_applicable'] %}<span><span class="cellbox s-{{ k }}" style="width:18px;height:16px;font-size:10px">{{ {'completed':'✓','review':'R','awaiting_client':'C','in_progress':'…','not_started':'','not_applicable':'–'}[k] }}</span>{{ STATUS_LABELS[k] }}</span>{% endfor %}
+  <span><span class="cellbox s-not_started late" style="width:18px;height:16px"></span>Overdue</span>
+</div>
+{% if not clients %}
+  <div class="card empty">No client tasks for this month yet. Link recurring tasks to clients on each client's page{% if g.user.is_manager %}, then run the <a href="{{ url_for('generate') }}">monthly roll-over</a>{% endif %}.</div>
+{% else %}
+<div class="card flush"><div class="table-wrap" style="max-height:75vh"><table class="board">
+  <thead><tr><th class="client">Client</th>{% for key, meta in cols %}<th title="{{ meta[1] }}"><div class="muted" style="font-weight:500">{{ meta[1] }}</div>{{ meta[2] }}</th>{% endfor %}<th>Done</th></tr></thead>
+  <tbody>
+  {% for c in clients %}
+    {% set ns = namespace(done=0, total=0) %}
+    <tr><td class="client"><a href="{{ url_for('client_detail', client_id=c.id) }}">{{ c.name }}</a></td>
+    {% for key, meta in cols %}<td>
+      {% for t in cells.get((c.id, key), []) %}
+        {% set ns.total = ns.total + 1 %}{% if t.status in ('completed','not_applicable') %}{% set ns.done = ns.done + 1 %}{% endif %}
+        <a class="cellbox s-{{ t.status }} {{ 'late' if t.is_overdue(today) }}" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}"
+           data-tip="{{ c.name }}&#10;{{ t.title }}&#10;{{ t.status_label }}{% if t.due_date %} · due {{ t.due_date|dshort }}{% endif %}&#10;{{ t.assignee.display_name if t.assignee else 'Unassigned' }}"
+           aria-label="{{ t.title }}: {{ t.status_label }}{{ ', overdue' if t.is_overdue(today) }}">{{ {'completed':'✓','review':'R','awaiting_client':'C','in_progress':'…','not_started':'','not_applicable':'–'}[t.status] }}</a>
+      {% endfor %}</td>{% endfor %}
+      <td class="num small">{{ ns.done }}/{{ ns.total }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div></div>
+{% endif %}
+{% endblock %}

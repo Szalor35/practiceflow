@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Monthly roll-over{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Monthly roll-over</h1><div class="muted">Creates each month's tasks from the recurring tasks linked to clients. The current month is generated automatically; it's safe to run again – existing tasks are never duplicated.</div></div></div>
+<form method="post" class="card" style="max-width:560px;margin-bottom:16px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+    <label class="field">Month<select name="period">{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select></label>
+    <button class="btn primary">Create tasks</button>
+  </div>
+</form>
+<div class="card flush" style="max-width:760px"><div class="table-wrap"><table>
+  <thead><tr><th>Month</th><th class="right">Tasks created</th><th>Run by</th><th>When</th></tr></thead>
+  <tbody>{% for l in logs %}<tr><td>{{ period_label(l.period) }}</td><td class="right num">{{ l.created_count }}</td><td>{{ l.run_by.display_name if l.run_by else 'Automatic' }}</td><td class="small muted">{{ l.created_at|dt }}</td></tr>
+  {% else %}<tr><td colspan="4" class="empty">Nothing generated yet.</td></tr>{% endfor %}</tbody>
+</table></div></div>
+{% endblock %}

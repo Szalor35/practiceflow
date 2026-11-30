@@ -1,0 +1,96 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import status_badge, due, person with context %}
+{% block title %}Tasks{% endblock %}
+{% block content %}
+{% set mine = args.get('assignee') == 'me' %}
+<div class="topbar">
+  <div><h1>{{ 'My work' if mine else 'Tasks' }}</h1>
+    <div class="muted">{{ tasks|length }} task{{ 's' if tasks|length != 1 }}{% if period and period != 'all' %} · {{ period_label(period) }}{% endif %}{% if tasks|length >= 1000 %} (first 1000 shown — narrow your filters){% endif %}</div></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('tasks_export', **args) }}">Export CSV</a>
+    <a class="btn primary" href="{{ url_for('task_new') }}">+ New task</a>
+  </div>
+</div>
+
+<form class="filters" method="get">
+  <input type="search" name="q" value="{{ args.get('q','') }}" placeholder="Search task or client…" aria-label="Search">
+  <select name="period" aria-label="Month">
+    <option value="all" {{ 'selected' if period in ('all','') }}>All months</option>
+    {% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}
+  </select>
+  <select name="division" aria-label="Division"><option value="">All divisions</option>
+    {% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if args.get('division') == d.id|string }}>{{ d.name }}</option>{% endfor %}</select>
+  <select name="status" aria-label="Status">
+    <option value="">Any status</option>
+    <option value="open" {{ 'selected' if args.get('status') == 'open' }}>Open (not done)</option>
+    <option value="done" {{ 'selected' if args.get('status') == 'done' }}>Done</option>
+    {% for k, l in STATUSES %}<option value="{{ k }}" {{ 'selected' if args.get('status') == k }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="assignee" aria-label="Assignee">
+    <option value="">Anyone</option>
+    <option value="me" {{ 'selected' if mine }}>Me (assignee or reviewer)</option>
+    <option value="none" {{ 'selected' if args.get('assignee') == 'none' }}>Unassigned</option>
+    {% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}
+  </select>
+  <select name="client" aria-label="Client"><option value="">All clients</option>
+    {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if args.get('client') == c.id|string }}>{{ c.name }}</option>{% endfor %}</select>
+  <label class="check"><input type="checkbox" name="overdue" value="1" {{ 'checked' if args.get('overdue') }}> Overdue only</label>
+  <select name="sort" aria-label="Sort"><option value="due">Sort: due date</option><option value="client" {{ 'selected' if args.get('sort')=='client' }}>Sort: client</option><option value="status" {{ 'selected' if args.get('sort')=='status' }}>Sort: status</option><option value="updated" {{ 'selected' if args.get('sort')=='updated' }}>Sort: recently updated</option></select>
+  <button class="btn">Filter</button>
+  <a class="btn" href="{{ url_for('tasks') }}">Reset</a>
+</form>
+
+<form method="post" action="{{ url_for('tasks_bulk') }}" id="bulk">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ request.full_path }}">
+  <div class="bulkbar" id="bulkbar">
+    <b id="bulkcount">0 selected</b>
+    <select name="status" aria-label="Set status"><option value="">Set status…</option>{% for k, l in STATUSES %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select>
+    {% if g.user.is_manager %}<select name="assignee_id" aria-label="Reassign"><option value="">Reassign to…</option><option value="none">Unassigned</option>{% for u in users %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
+    <button class="btn primary sm">Apply</button>
+  </div>
+  <div class="card flush"><div class="table-wrap"><table>
+    <thead><tr>
+      <th style="width:30px"><input type="checkbox" aria-label="Select all" id="selall"></th>
+      <th>Task</th><th>Client</th><th class="hide-sm">Division</th><th class="hide-sm">Month</th><th>Assignee</th><th>Due</th><th>Status</th><th class="hide-sm">Quick update</th>
+    </tr></thead>
+    <tbody>
+    {% for t in tasks %}
+      <tr class="{{ 'is-overdue' if t.is_overdue(today) }}">
+        <td><input type="checkbox" name="ids" value="{{ t.id }}" aria-label="Select {{ t.title }}" class="rowsel"></td>
+        <td><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a>
+          {% if t.priority == 'high' %} <span class="badge prio-high">High</span>{% endif %}
+          {% set cp = t.checklist_progress %}{% if cp %}<div class="cell-sub">Checklist {{ cp[0] }}/{{ cp[1] }}</div>{% endif %}</td>
+        <td>{% if t.client %}<a href="{{ url_for('client_detail', client_id=t.client.id) }}">{{ t.client.name }}</a>{% else %}<span class="muted">Internal</span>{% endif %}</td>
+        <td class="hide-sm"><span class="tag">{{ t.division.name }}</span></td>
+        <td class="hide-sm num">{{ t.period }}</td>
+        <td>{{ person(t.assignee) }}</td>
+        <td>{{ due(t) }}</td>
+        <td>{{ status_badge(t) }}</td>
+        <td class="hide-sm">{% if can_edit_task(t) %}
+          <select form="qs-{{ t.id }}" name="status" aria-label="Change status" onchange="document.getElementById('qs-{{ t.id }}').submit()">
+            {% for k, l in STATUSES %}<option value="{{ k }}" {{ 'selected' if k == t.status }}>{{ l }}</option>{% endfor %}
+          </select>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9" class="empty">No tasks match these filters.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div></div>
+</form>
+{% for t in tasks if can_edit_task(t) %}
+<form id="qs-{{ t.id }}" method="post" action="{{ url_for('task_status', task_id=t.id) }}" hidden>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+</form>
+{% endfor %}
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const boxes = [...document.querySelectorAll('.rowsel')], bar = document.getElementById('bulkbar'), cnt = document.getElementById('bulkcount');
+  function upd() { const n = boxes.filter(b => b.checked).length; bar.classList.toggle('show', n > 0); cnt.textContent = n + ' selected'; }
+  boxes.forEach(b => b.addEventListener('change', upd));
+  document.getElementById('selall').addEventListener('change', e => { boxes.forEach(b => b.checked = e.target.checked); upd(); });
+})();
+</script>
+{% endblock %}

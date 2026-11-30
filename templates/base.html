@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ firm_name }}{% endblock %} · {{ firm_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231b64be'/><path d='M9 17l5 5 9-11' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+</head>
+<body>
+{% macro icon(name) -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == 'dash' %}<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>
+{%- elif name == 'tasks' %}<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>
+{%- elif name == 'me' %}<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>
+{%- elif name == 'board' %}<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>
+{%- elif name == 'clients' %}<path d="M3 21V7l9-4 9 4v14"/><path d="M9 21v-6h6v6"/>
+{%- elif name == 'tpl' %}<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>
+{%- elif name == 'div' %}<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V9M12 14v1"/>
+{%- elif name == 'users' %}<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.4"/>
+{%- elif name == 'gen' %}<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v6M9 15h6"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}
+{% set ep = request.endpoint or '' %}
+<div class="mobile-bar"><button type="button" aria-label="Menu" onclick="document.querySelector('.nav').classList.toggle('open')">☰</button><strong>{{ firm_name }}</strong></div>
+<div class="shell">
+  <nav class="nav" aria-label="Main">
+    <div class="brand"><span class="logo">✓</span>{{ firm_name }}</div>
+    <a href="{{ url_for('dashboard') }}" class="{{ 'active' if ep == 'dashboard' }}">{{ icon('dash') }} Dashboard</a>
+    <a href="{{ url_for('tasks', assignee='me', status='open', period='all') }}" class="{{ 'active' if ep == 'tasks' and request.args.get('assignee') == 'me' }}">{{ icon('me') }} My work</a>
+    <a href="{{ url_for('tasks') }}" class="{{ 'active' if (ep in ('tasks','task_detail','task_new') and request.args.get('assignee') != 'me') }}">{{ icon('tasks') }} All tasks</a>
+    <a href="{{ url_for('board') }}" class="{{ 'active' if ep == 'board' }}">{{ icon('board') }} Month-end board</a>
+    <a href="{{ url_for('clients') }}" class="{{ 'active' if ep.startswith('client') }}">{{ icon('clients') }} Clients</a>
+    <a href="{{ url_for('templates_list') }}" class="{{ 'active' if ep.startswith('template') }}">{{ icon('tpl') }} Recurring tasks</a>
+    {% if g.user.is_manager %}
+    <div class="section">Manage</div>
+    <a href="{{ url_for('generate') }}" class="{{ 'active' if ep == 'generate' }}">{{ icon('gen') }} Monthly roll-over</a>
+    {% endif %}
+    {% if g.user.is_admin %}
+    <a href="{{ url_for('divisions') }}" class="{{ 'active' if ep == 'divisions' }}">{{ icon('div') }} Divisions</a>
+    <a href="{{ url_for('users') }}" class="{{ 'active' if ep == 'users' }}">{{ icon('users') }} Staff & access</a>
+    {% endif %}
+    <div class="spacer"></div>
+    <div class="me">
+      {% if g.user.picture %}<img class="avatar" src="{{ g.user.picture }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="avatar">{{ g.user.initials }}</span>{% endif %}
+      <div class="who">
+        <div>{{ g.user.display_name }}</div>
+        <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ g.user.role|capitalize }} · Sign out</button></form>
+      </div>
+    </div>
+  </nav>
+  <main class="main">
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% if msgs %}<div class="flashes" role="status">{% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}</div>{% endif %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+<div class="tip" id="tip" role="tooltip"></div>
+<script>
+// Hover tooltips for chart marks (data-tip)
+(function () {
+  const tip = document.getElementById('tip');
+  document.addEventListener('mouseover', e => {
+    const el = e.target.closest('[data-tip]');
+    if (!el) { tip.classList.remove('show'); return; }
+    tip.textContent = el.dataset.tip; tip.classList.add('show');
+  });
+  document.addEventListener('mousemove', e => {
+    if (!tip.classList.contains('show')) return;
+    const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+    tip.style.left = x + 'px'; tip.style.top = (e.clientY + 16) + 'px';
+  });
+})();
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
