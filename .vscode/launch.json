@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run PracticeFlow (localhost:5000)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "flask",
+      "args": ["--app", "app", "run", "--debug", "--port", "5000"],
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "SESSION_COOKIE_SECURE": "0" },
+      "jinja": true,
+      "justMyCode": true
+    }
+  ]
+}
