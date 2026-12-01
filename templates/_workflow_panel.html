@@ -1,4 +1,5 @@
 {# Workflow panel for staged jobs: actions, review notes, stages with checklists and comments #}
+{% from '_macros.html' import file_input, attachments with context %}
 {% set si = task.stage_index %}
 {% set st = task.current_stage %}
 {% set hidden_inputs %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endset %}
@@ -15,7 +16,7 @@
   {% if task.is_done %}
     <div class="action-box done">✓ {{ task.status_label }}{% if task.completed_at %} on {{ task.completed_at|dt }}{% if task.completed_by %} by {{ task.completed_by.display_name }}{% endif %}{% endif %}</div>
   {% elif 'start' in actions %}
-    <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="action-box">
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="action-box">
       {{ hidden_inputs }}<input type="hidden" name="action" value="start">
       <div><b>Not started.</b> First stage: {{ task.stage_defs[task.next_stage_index(-1)].name }}</div>
       <button class="btn primary">Start job</button>
@@ -24,7 +25,7 @@
     <div class="action-box returned">
       <div><b>↩ Sent back with review notes.</b> {% if 'resubmit' in actions %}Answer and clear each note below, then resubmit.{% else %}Waiting for {{ task.assignee.display_name if task.assignee else 'the trainee' }} to clear the notes.{% endif %}</div>
       {% if 'resubmit' in actions %}
-      <form method="post" action="{{ url_for('task_action', task_id=task.id) }}">
+      <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}">
         {{ hidden_inputs }}<input type="hidden" name="action" value="resubmit">
         <button class="btn primary" {{ 'disabled' if task.open_review_notes }} title="{{ 'Clear all notes first' if task.open_review_notes }}">Resubmit to {{ 'partner' if st and st.kind == 'partner' else 'manager' }}{% if task.open_review_notes %} ({{ task.open_review_notes|length }} open){% endif %}</button>
       </form>
@@ -35,14 +36,16 @@
     <div class="action-box review">
       <div><b>{{ st.name }}</b> — approve to move on, or send back to {{ task.assignee.display_name if task.assignee else 'the trainee' }} with review notes.</div>
       <div class="review-actions">
-        <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
+        <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
           {{ hidden_inputs }}<input type="hidden" name="action" value="approve">
           <input type="text" name="comment" placeholder="Approval comment (optional)" aria-label="Approval comment">
+          {{ file_input() }}
           <button class="btn primary">✓ Approve{% if task.next_stage_index() is not none %} → {{ task.stage_defs[task.next_stage_index()].name }}{% endif %}</button>
         </form>
-        <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
+        <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
           {{ hidden_inputs }}<input type="hidden" name="action" value="send_back">
           <textarea name="notes" rows="3" placeholder="Review notes – one per line" aria-label="Review notes" required></textarea>
+          {{ file_input() }}
           <button class="btn danger">↩ Send back to trainee</button>
         </form>
       </div>
@@ -53,10 +56,11 @@
   {% elif st and 'complete' in actions %}
     {% set open_items = task.stage_checklist_open(st.name) %}
     {% set nxt = task.next_stage_index() %}
-    <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="action-box">
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="action-box">
       {{ hidden_inputs }}<input type="hidden" name="action" value="complete">
       <div><b>{{ st.name }}</b>{% if st.kind == 'client' %} — waiting on the client{% endif %}{% if open_items %} · <span class="muted">{{ open_items }} checklist item(s) to tick first</span>{% endif %}</div>
-      <input type="text" name="comment" placeholder="{{ 'What did the client send / say?' if st.kind == 'client' else 'Comment (optional)' }}" aria-label="Comment">
+      <input type="text" name="comment" placeholder="{{ 'What did the client send / say? e.g. changes for this month' if st.kind == 'client' else 'Comment (optional)' }}" aria-label="Comment">
+      {{ file_input('Attach the client’s email / screenshot of the changes' if st.kind == 'client' else '') }}
       <button class="btn primary" {{ 'disabled' if open_items }}>{{ 'Client responded ✓' if st.kind == 'client' else 'Complete stage' }}{% if nxt is not none %} → {{ task.stage_defs[nxt].name }}{% endif %}</button>
     </form>
   {% elif st %}
@@ -75,10 +79,11 @@
         {% if n.cleared_at %}
           <div class="note-resp">✓ {{ n.response }} <span class="muted small">— {{ n.cleared_by.display_name if n.cleared_by else '' }}, {{ n.cleared_at|dt }}</span></div>
         {% elif 'clear_note' in actions %}
-          <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
+          <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
             {{ hidden_inputs }}<input type="hidden" name="action" value="clear_note"><input type="hidden" name="note_id" value="{{ n.id }}">
             <input type="text" name="comment" required placeholder="How was this cleared?" aria-label="Response">
             <button class="btn sm">Clear note</button>
+            {{ file_input() }}
           </form>
         {% else %}<div class="small muted">Open – waiting for the trainee</div>{% endif %}
       </li>
@@ -115,13 +120,14 @@
             </form>
             {% endif %}
             {% for u in comments|reverse %}
-              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment }}</div></div>
+              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment }}</div>{{ attachments(u) }}</div>
             {% endfor %}
             {% if applies and task.can_work_on_stage(g.user, i) %}
-            <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
+            <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
               {{ hidden_inputs }}<input type="hidden" name="action" value="comment"><input type="hidden" name="target" value="{{ i }}">
-              <input type="text" name="comment" required placeholder="Comment on “{{ s.name }}”" aria-label="Comment on {{ s.name }}">
+              <input type="text" name="comment" placeholder="Comment on “{{ s.name }}”" aria-label="Comment on {{ s.name }}">
               <button class="btn sm">Add comment</button>
+              {{ file_input() }}
             </form>
             {% endif %}
             {% if applies and not task.can_work_on_stage(g.user, i) and s.kind in ('review', 'partner') %}<div class="small muted">Only the {{ 'partner' if s.kind == 'partner' else 'manager' }} (or partner) comments on this stage.</div>{% endif %}
@@ -133,7 +139,7 @@
 
   {% if 'move_back' in actions %}
   <details class="small" style="margin-top:10px"><summary class="muted" style="cursor:pointer">Manager: move job back to an earlier stage</summary>
-    <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form" style="margin-top:8px">
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form" style="margin-top:8px">
       {{ hidden_inputs }}<input type="hidden" name="action" value="move_back">
       <select name="target" aria-label="Stage">{% for s in task.stage_defs[:-1] %}{% if loop.index0 < si or task.is_done %}<option value="{{ loop.index0 }}">{{ s.name }}</option>{% endif %}{% endfor %}</select>
       <input type="text" name="comment" required placeholder="Reason" aria-label="Reason">

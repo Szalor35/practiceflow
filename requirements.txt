@@ -6,3 +6,4 @@ python-dotenv>=1.0
 gunicorn>=22.0
 psycopg2-binary>=2.9 ; extra == "postgres"
 pytest>=8.0
+google-cloud-storage>=2.10  # only used when UPLOAD_BUCKET is set

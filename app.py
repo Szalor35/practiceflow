@@ -48,6 +48,7 @@ from models import (
     VAT_SHORT,
     vat_category_from_form,
     ReminderLog,
+    Attachment,
     Service,
     ClientSubscription,
     Client,
@@ -93,6 +94,8 @@ from services import (
     status_change_error,
     workload_summary,
 )
+
+from storage import UploadError, load as storage_load, save as storage_save
 
 load_dotenv()
 
@@ -211,6 +214,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
         SQLALCHEMY_DATABASE_URI=db_url,
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+        MAX_CONTENT_LENGTH=40 * 1024 * 1024,  # whole request; each file is limited to 10 MB
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "1" if not os.environ.get("DEV_LOGIN") == "1" else "0") == "1",
@@ -727,17 +731,58 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(403)
         f = request.form
         back = safe_next(f.get("next")) if f.get("next") else url_for("task_detail", task_id=t.id)
+        files = [fs for fs in request.files.getlist("files") if fs and fs.filename]
+        action, comment = f.get("action", ""), f.get("comment", "")
+        if action == "comment" and files and not comment.strip():
+            comment = "📎 Attached " + ", ".join(fs.filename for fs in files)
         try:
-            msg = stage_action(g.user, t, f.get("action", ""), comment=f.get("comment", ""),
+            msg = stage_action(g.user, t, action, comment=comment,
                                notes=f.get("notes", "").splitlines(), note_id=int_or_none(f.get("note_id")),
                                target=int_or_none(f.get("target")))
-        except StageError as exc:
+            if files:
+                attach_files(t, files, action, int_or_none(f.get("note_id")))
+                msg += f" {len(files)} file(s) attached."
+        except (StageError, UploadError) as exc:
             db.session.rollback()
             flash(str(exc), "error")
             return redirect(back)
         db.session.commit()
         flash(msg, "success")
         return redirect(back)
+
+    def attach_files(t: Task, files, action: str, note_id: int | None):
+        """Store uploaded files and link them to the update this action just logged."""
+        new_updates = [o for o in db.session.new if isinstance(o, TaskUpdate) and o.task_id == t.id]
+        if new_updates:
+            upd = new_updates[-1]
+        else:  # e.g. clearing a review note: log the evidence as its own entry
+            from models import ReviewNote
+            note = db.session.get(ReviewNote, note_id or 0)
+            upd = TaskUpdate(task_id=t.id, user_id=g.user.id, stage=note.stage if note else t.stage,
+                             comment=f"Evidence for review note: {note.text}" if note else "Attached file(s)")
+            db.session.add(upd)
+        db.session.flush()
+        upload_dir = os.path.join(app.instance_path, "uploads")
+        for fs in files:
+            stored, size, ctype = storage_save(fs, upload_dir)
+            db.session.add(Attachment(task_id=t.id, update_id=upd.id, filename=fs.filename[:255],
+                                      stored_name=stored, size=size, content_type=ctype, uploaded_by_id=g.user.id))
+
+    @app.route("/attachments/<int:att_id>")
+    @login_required
+    def attachment(att_id):
+        a = db.session.get(Attachment, att_id) or abort(404)
+        get_task_or_404(a.task_id)  # same permission as the job itself
+        data = storage_load(a.stored_name, os.path.join(app.instance_path, "uploads"))
+        if data is None:
+            abort(404)
+        inline = a.is_image or a.content_type == "application/pdf"
+        disp = "inline" if inline else "attachment"
+        safe_name = a.filename.replace('"', "")
+        return Response(data, mimetype=a.content_type or "application/octet-stream",
+                        headers={"Content-Disposition": f'{disp}; filename="{safe_name}"',
+                                 "Cache-Control": "private, max-age=3600",
+                                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
 
     @app.route("/workflows/<int:division_id>")
     @login_required
@@ -1382,6 +1427,11 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.errorhandler(404)
     def not_found(e):
         return render_template("error.html", code=404, message="That page doesn't exist."), 404
+
+    @app.errorhandler(413)
+    def too_large(e):
+        flash("That upload is too large – each file can be at most 10 MB.", "error")
+        return redirect(request.referrer or url_for("dashboard"))
 
     @app.errorhandler(400)
     def bad_request(e):

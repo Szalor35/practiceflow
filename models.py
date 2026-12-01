@@ -665,3 +665,28 @@ class ClientSubscription(db.Model):
     service = db.relationship("Service")
 
     __table_args__ = (db.UniqueConstraint("client_id", "service_id"),)
+
+
+class Attachment(db.Model):
+    """A screenshot / file attached to a comment or stage update (e.g. the client's email with changes)."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), nullable=False, index=True)
+    update_id = db.Column(db.Integer, db.ForeignKey("task_update.id"), index=True)
+    filename = db.Column(db.String(255), nullable=False)
+    stored_name = db.Column(db.String(80), nullable=False, unique=True)
+    content_type = db.Column(db.String(120), default="")
+    size = db.Column(db.Integer, default=0)
+    uploaded_by_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+    uploaded_by = db.relationship("User")
+    update = db.relationship("TaskUpdate", backref=db.backref("attachments", order_by="Attachment.id"))
+
+    @property
+    def is_image(self):
+        return (self.content_type or "").startswith("image/") and not self.filename.lower().endswith(".heic")
+
+    @property
+    def size_label(self):
+        return f"{self.size / 1024:.0f} KB" if self.size < 1024 * 1024 else f"{self.size / 1024 / 1024:.1f} MB"

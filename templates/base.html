@@ -88,6 +88,30 @@
   });
 })();
 </script>
+<script>
+// Attachments: show chosen files; paste screenshots straight into a file box.
+(function () {
+  function show(box) {
+    const inp = box.querySelector('.file-in'), list = box.querySelector('.file-list');
+    list.textContent = [...inp.files].map(f => '📎 ' + (f.name || 'screenshot.png')).join('  ');
+  }
+  document.querySelectorAll('[data-paste]').forEach(box => {
+    const inp = box.querySelector('.file-in');
+    inp.addEventListener('change', () => show(box));
+    box.setAttribute('tabindex', '0');
+    const form = box.closest('form');
+    (form || box).addEventListener('paste', e => {
+      const imgs = [...(e.clipboardData || {}).files || []].filter(f => f.type.startsWith('image/'));
+      if (!imgs.length) return;
+      e.preventDefault();
+      const dt = new DataTransfer();
+      [...inp.files].forEach(f => dt.items.add(f));
+      imgs.forEach((f, i) => dt.items.add(new File([f], `screenshot-${Date.now()}-${i}.png`, { type: f.type })));
+      inp.files = dt.files; show(box);
+    });
+  });
+})();
+</script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

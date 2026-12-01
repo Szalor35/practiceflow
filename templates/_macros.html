@@ -23,3 +23,18 @@
 {% macro avatar(u) -%}
 {% if u and u.picture %}<img class="avatar sm" src="{{ u.picture }}" alt="" referrerpolicy="no-referrer">{% elif u %}<span class="avatar sm">{{ u.initials }}</span>{% else %}<span class="avatar sm" style="background:var(--st-na)">·</span>{% endif %}
 {%- endmacro %}
+
+{% macro file_input(label='') -%}
+<div class="file-drop" data-paste>
+  <label class="file-label"><input type="file" name="files" multiple accept="image/*,.pdf,.eml,.msg,.txt" class="file-in">
+    <span>📎 {{ label or 'Attach screenshot / file' }}</span></label>
+  <span class="help file-hint">or click here and paste a screenshot (Ctrl/Cmd+V)</span>
+  <div class="file-list"></div>
+</div>
+{%- endmacro %}
+{% macro attachments(u) -%}
+{% if u.attachments %}<div class="atts">{% for a in u.attachments %}
+  <a class="att" href="{{ url_for('attachment', att_id=a.id) }}" target="_blank" rel="noopener" title="{{ a.filename }} · {{ a.size_label }}">
+    {% if a.is_image %}<img src="{{ url_for('attachment', att_id=a.id) }}" alt="{{ a.filename }}" loading="lazy">{% else %}<span class="att-file">📄 {{ a.filename|truncate(28) }}</span>{% endif %}</a>
+{% endfor %}</div>{% endif %}
+{%- endmacro %}

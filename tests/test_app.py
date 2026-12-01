@@ -616,3 +616,60 @@ def test_payroll_trainee_defaults_to_accounting_trainee(app):
         mgr = {s.template.name: s.reviewer_id for s in ClientService.query.filter_by(client_id=cid, active=True)}
         assert mgr["Salaries pay run"] == thandi and mgr["Wages pay run"] == thandi   # accounting manager runs payroll
         assert mgr["EMP201 submission & payment"] is None                            # EMP201 has no review stage
+
+
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def test_screenshot_uploads(app):
+    import io
+    from models import Attachment, User
+    with app.app_context():
+        t = Task.query.join(TaskTemplate).filter(TaskTemplate.name == "Monthly accounting",
+                                                 Task.status.in_(["in_progress", "awaiting_client"]),
+                                                 Task.assignee_id.isnot(None)).first()
+        tid, owner = t.id, t.assignee.email
+        tr_idx = next(i for i, d in enumerate(t.stage_defs) if d["kind"] == "client")
+        other = User.query.filter(User.role == "staff", User.id != t.assignee_id).first().email
+    c = app.test_client(); login(c, owner)
+    # comment with a pasted screenshot and no text
+    r = c.post(f"/tasks/{tid}/action", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "action": "comment", "target": tr_idx, "comment": "",
+        "files": (io.BytesIO(PNG), "client-changes.png")})
+    assert r.status_code == 302
+    with app.app_context():
+        a = Attachment.query.filter_by(task_id=tid).order_by(Attachment.id.desc()).first()
+        assert a and a.filename == "client-changes.png" and a.is_image and a.update.stage == db.session.get(Task, tid).stage_defs[tr_idx]["name"]
+        aid = a.id
+    r = c.get(f"/attachments/{aid}")
+    assert r.status_code == 200 and r.data == PNG and r.mimetype == "image/png"
+    assert f"/attachments/{aid}" in c.get(f"/tasks/{tid}").get_data(as_text=True)   # thumbnail shown
+    o = app.test_client(); login(o, other)
+    assert o.get(f"/attachments/{aid}").status_code == 403                        # another trainee can't open it
+    # disallowed file type is refused and nothing is saved
+    with app.app_context():
+        before = Attachment.query.count()
+    c.post(f"/tasks/{tid}/action", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "action": "comment", "target": tr_idx, "comment": "x",
+        "files": (io.BytesIO(b"MZ..."), "virus.exe")})
+    with app.app_context():
+        assert Attachment.query.count() == before
+
+
+def test_evidence_when_clearing_review_note(app):
+    import io
+    from models import Attachment, ReviewNote
+    with app.app_context():
+        n = ReviewNote.query.filter(ReviewNote.cleared_at.is_(None)).first()
+        t = n.task
+        assert t.returned
+        tid, nid, owner = t.id, n.id, t.assignee.email
+    c = app.test_client(); login(c, owner)
+    c.post(f"/tasks/{tid}/action", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "action": "clear_note", "note_id": nid, "comment": "Recon fixed – see screenshot",
+        "files": (io.BytesIO(PNG), "recon.png")})
+    with app.app_context():
+        assert db.session.get(ReviewNote, nid).cleared_at
+        a = Attachment.query.filter_by(task_id=tid, filename="recon.png").one()
+        assert a.update.comment.startswith("Evidence for review note")

@@ -85,6 +85,16 @@ When you tick **Payroll** on a client, you set:
 **EMP201** is one job per client per month covering all that month's pay runs: prepared → submitted on eFiling → loaded / paid. It is due on the **7th of the following month**.
 EMP501 interim and annual reconciliations have their own stages, including a manager review.
 
+## Screenshots and files on comments
+
+Every stage comment and workflow action (for example *Client responded*, *Approve*, *Send back* or *Clear note*) can have files attached.
+To attach a screenshot, click a comment box and paste it (Ctrl/Cmd+V), or choose a file.
+Allowed files are images, PDF and email files (.eml/.msg), up to 10 MB each. Files show as thumbnails under the comment and in the job's History.
+Only people who can see the job can open its files.
+
+**Storage:** locally, files are saved in `instance/uploads`. On **Cloud Run** the disk is wiped on every deploy, so create a private
+Cloud Storage bucket, give the Cloud Run service account *Storage Object Admin* on it, and set `UPLOAD_BUCKET=<bucket name>`.
+
 ## Email reminders (2 days before each deadline)
 
 Each trainee gets **one email listing their unfinished jobs**, sent two days before the deadline, or on the Friday before if that day falls on a weekend.
