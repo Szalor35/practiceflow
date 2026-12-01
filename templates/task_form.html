@@ -2,7 +2,7 @@
 {% block title %}New task{% endblock %}
 {% block content %}
 <div class="topbar"><div><div class="small"><a href="{{ url_for('tasks') }}">← Tasks</a></div><h1>New one-off task</h1>
-<div class="muted">For recurring monthly work, set up a <a href="{{ url_for('templates_list') }}">recurring task</a> and link it to clients instead.</div></div></div>
+<div class="muted">{% if g.user.is_trainee %}This task will be allocated to you.{% else %}For recurring monthly work, set up a <a href="{{ url_for('templates_list') }}">recurring task</a> and link it to clients instead.{% endif %}</div></div></div>
 <form method="post" class="card" style="max-width:760px">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="form-grid">

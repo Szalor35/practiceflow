@@ -17,7 +17,7 @@
       <form method="post" action="{{ url_for('client_services', client_id=client.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="table-wrap"><table>
-          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>How often</th><th>Preparer / clerk</th><th>Reviewer / manager</th></tr></thead>
+          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>How often</th><th>Trainee (preparer)</th><th>Reviewer / manager</th></tr></thead>
           <tbody>
           {% set ns = namespace(div=None) %}
           {% for tpl in templates %}

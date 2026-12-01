@@ -6,7 +6,7 @@
 <section class="card wf-panel">
   <div class="card-head">
     <h2>Workflow</h2>
-    {% if task.action_by %}<span class="badge {{ 'overdue' if task.returned else '' }}">Next action: <b>{{ task.action_by }}</b>{% if task.action_by == 'Clerk' and task.assignee %} ({{ task.assignee.display_name }}){% elif task.action_by == 'Manager' and task.reviewer %} ({{ task.reviewer.display_name }}){% elif task.action_by == 'Partner' and task.partner %} ({{ task.partner.display_name }}){% endif %}</span>{% endif %}
+    {% if task.action_by %}<span class="badge {{ 'overdue' if task.returned else '' }}">Next action: <b>{{ task.action_by }}</b>{% if task.action_by == 'Trainee' and task.assignee %} ({{ task.assignee.display_name }}){% elif task.action_by == 'Manager' and task.reviewer %} ({{ task.reviewer.display_name }}){% elif task.action_by == 'Partner' and task.partner %} ({{ task.partner.display_name }}){% endif %}</span>{% endif %}
   </div>
 
   {% if task.vat_due %}<p class="small" style="margin-top:-4px">🧾 VAT201 due this period — eFiling deadline <b>{{ task.vat_due_date|d }}</b>.</p>{% endif %}
@@ -22,7 +22,7 @@
     </form>
   {% elif task.returned %}
     <div class="action-box returned">
-      <div><b>↩ Sent back with review notes.</b> {% if 'resubmit' in actions %}Answer and clear each note below, then resubmit.{% else %}Waiting for {{ task.assignee.display_name if task.assignee else 'the clerk' }} to clear the notes.{% endif %}</div>
+      <div><b>↩ Sent back with review notes.</b> {% if 'resubmit' in actions %}Answer and clear each note below, then resubmit.{% else %}Waiting for {{ task.assignee.display_name if task.assignee else 'the trainee' }} to clear the notes.{% endif %}</div>
       {% if 'resubmit' in actions %}
       <form method="post" action="{{ url_for('task_action', task_id=task.id) }}">
         {{ hidden_inputs }}<input type="hidden" name="action" value="resubmit">
@@ -33,7 +33,7 @@
   {% elif st and st.kind in ('review', 'partner') %}
     {% if 'approve' in actions %}
     <div class="action-box review">
-      <div><b>{{ st.name }}</b> — approve to move on, or send back to {{ task.assignee.display_name if task.assignee else 'the clerk' }} with review notes.</div>
+      <div><b>{{ st.name }}</b> — approve to move on, or send back to {{ task.assignee.display_name if task.assignee else 'the trainee' }} with review notes.</div>
       <div class="review-actions">
         <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
           {{ hidden_inputs }}<input type="hidden" name="action" value="approve">
@@ -43,7 +43,7 @@
         <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="stack" style="gap:6px">
           {{ hidden_inputs }}<input type="hidden" name="action" value="send_back">
           <textarea name="notes" rows="3" placeholder="Review notes – one per line" aria-label="Review notes" required></textarea>
-          <button class="btn danger">↩ Send back to clerk</button>
+          <button class="btn danger">↩ Send back to trainee</button>
         </form>
       </div>
     </div>
@@ -60,7 +60,7 @@
       <button class="btn primary" {{ 'disabled' if open_items }}>{{ 'Client responded ✓' if st.kind == 'client' else 'Complete stage' }}{% if nxt is not none %} → {{ task.stage_defs[nxt].name }}{% endif %}</button>
     </form>
   {% elif st %}
-    <div class="action-box"><b>{{ st.name }}</b> — with {{ task.assignee.display_name if task.assignee else 'the clerk' }}.</div>
+    <div class="action-box"><b>{{ st.name }}</b> — with {{ task.assignee.display_name if task.assignee else 'the trainee' }}.</div>
   {% endif %}
 
   {# ---------- review notes ---------- #}
@@ -80,7 +80,7 @@
             <input type="text" name="comment" required placeholder="How was this cleared?" aria-label="Response">
             <button class="btn sm">Clear note</button>
           </form>
-        {% else %}<div class="small muted">Open – waiting for the clerk</div>{% endif %}
+        {% else %}<div class="small muted">Open – waiting for the trainee</div>{% endif %}
       </li>
     {% endfor %}
     </ul>

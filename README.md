@@ -39,18 +39,18 @@ Changing it moves the due dates of that client's open jobs.
 Stages go in order and none can be skipped. Each stage has its own comments, and some have a checklist that must be ticked before the stage can be completed:
 
 1. Documents requested *(client)* → Documents received → Capturing & reconciliations → Management accounts drafted
-2. **Manager review**: the manager either **approves** the job or **sends it back** with review notes, one per line. The clerk answers and clears each note, then **resubmits**. This repeats until the manager approves. The clerk can never approve their own work.
+2. **Manager review**: the manager either **approves** the job or **sends it back** with review notes, one per line. The trainee answers and clears each note, then **resubmits**. This repeats until the manager approves. The trainee can never approve their own work.
 3. **Partner review**: the same approve or send-back loop, done by the client's responsible partner.
 4. Sent to client for approval *(client)*
 5. **VAT201 submitted**, then **VAT follow-up & payment**. These two stages only appear in the client's VAT months, based on their SARS VAT category A–E.
 6. Complete
 
-**Who sees what:** clerks see only their own jobs on the workflow boards. Managers, partners and admins see everything, plus an *Outstanding by clerk* summary.
+**Who sees what:** trainees see only their own jobs on the workflow boards. Managers, partners and admins see everything, plus an *Outstanding by trainee* summary.
 You edit stages and checklists under *Recurring tasks*.
 
 ## Email reminders (2 days before each deadline)
 
-Each clerk gets **one email listing their unfinished jobs**, sent two days before the deadline, or on the Friday before if that day falls on a weekend.
+Each trainee gets **one email listing their unfinished jobs**, sent two days before the deadline, or on the Friday before if that day falls on a weekend.
 The *Deadline reminders* page (managers) shows what will be sent and keeps a log. A reminder is never sent twice.
 
 1. **Create a sending mailbox** in Google Workspace, for example `practiceflow@yourfirm.co.za`. Turn on 2-step verification for it, then create an **App password** at <https://myaccount.google.com/apppasswords>.

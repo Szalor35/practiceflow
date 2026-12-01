@@ -114,25 +114,25 @@ def _post(c, tid, **data):
 
 
 def test_accounting_review_loop(app):
-    """Clerk -> manager sends back -> clerk clears notes -> resubmit -> manager -> partner -> client -> done."""
+    """Trainee -> manager sends back -> trainee clears notes -> resubmit -> manager -> partner -> client -> done."""
     from models import Client, ClientService, Division, User, ReviewNote
     from services import generate_tasks_for_period
     with app.app_context():
         tpl = TaskTemplate.query.filter_by(name="Monthly accounting").first()
-        clerk = User.query.filter_by(email="pieter.van.wyk@example.com").first()
+        trainee = User.query.filter_by(email="pieter.van.wyk@example.com").first()
         manager = User.query.filter_by(email="thandi.mokoena@example.com").first()
         partner = User.query.filter_by(email="riaan.venter@example.com").first()
         c = Client(name="Loop Test (Pty) Ltd", code="LOOP1", year_end_month=2, vat_category="C", deadline_day=15,
                    partner_id=partner.id, active=True)
         db.session.add(c); db.session.flush()
-        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=clerk.id,
+        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=trainee.id,
                                      reviewer_id=manager.id, frequency="monthly"))
         db.session.commit()
         generate_tasks_for_period("2027-03")
         t = Task.query.filter_by(client_id=c.id, period="2027-03").one()
         assert t.vat_due and t.due_date.day == 15 and t.partner_id == partner.id
         tid = t.id
-        emails = clerk.email, manager.email, partner.email
+        emails = trainee.email, manager.email, partner.email
 
     cc = app.test_client(); login(cc, emails[0])
     cm = app.test_client(); login(cm, emails[1])
@@ -162,14 +162,14 @@ def test_accounting_review_loop(app):
     _post(cc, tid, action="complete")
     with app.app_context():
         assert task().stage == "Manager review" and task().status == "review" and task().action_by == "Manager"
-    # the clerk can't approve their own work
+    # the trainee can't approve their own work
     _post(cc, tid, action="approve")
     with app.app_context():
         assert task().stage == "Manager review"
     # manager sends back with 2 notes
     _post(cm, tid, action="send_back", notes="Bank recon out by R100\nAttach creditor statements")
     with app.app_context():
-        assert task().returned and len(task().open_review_notes) == 2 and task().action_by == "Clerk"
+        assert task().returned and len(task().open_review_notes) == 2 and task().action_by == "Trainee"
         note_ids = [n.id for n in task().open_review_notes]
     _post(cc, tid, action="resubmit")                                         # blocked: notes still open
     with app.app_context():
@@ -208,10 +208,10 @@ def test_vat_stages_skipped_outside_vat_months(app):
     from services import generate_tasks_for_period
     with app.app_context():
         tpl = TaskTemplate.query.filter_by(name="Monthly accounting").first()
-        clerk = User.query.filter_by(email="aisha.patel@example.com").first()
+        trainee = User.query.filter_by(email="aisha.patel@example.com").first()
         c = Client(name="No VAT Co", code="NOVAT", year_end_month=2, vat_category="B", deadline_day=25, active=True)
         db.session.add(c); db.session.flush()
-        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=clerk.id, frequency="quarterly"))
+        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=trainee.id, frequency="quarterly"))
         db.session.commit()
         # quarterly from Feb year-end: May, Aug, Nov, Feb. Cat B VAT is even months -> also Apr, Jun ...
         made = {p: generate_tasks_for_period(p, service_ids=[c.services[0].id]) for p in
@@ -224,16 +224,16 @@ def test_vat_stages_skipped_outside_vat_months(app):
         assert all(not may.stage_applies(i) for i, d in enumerate(may.stage_defs) if d["kind"] == "vat")
 
 
-def test_clerk_sees_only_own_jobs(app):
+def test_trainee_sees_only_own_jobs(app):
     from models import Division
     with app.app_context():
         acc = Division.query.filter_by(name="Accounting").first().id
     c = app.test_client(); login(c, "aisha.patel@example.com")
     html = c.get(f"/workflows/{acc}").get_data(as_text=True)
-    assert "showing your jobs" in html and "Outstanding by clerk" not in html
+    assert "showing your jobs" in html and "Outstanding by trainee" not in html
     m = app.test_client(); login(m, "riaan.venter@example.com")
     html = m.get(f"/workflows/{acc}").get_data(as_text=True)
-    assert "Outstanding by clerk" in html
+    assert "Outstanding by trainee" in html
 
 
 def test_deadline_reminders(app):
@@ -268,3 +268,68 @@ def test_workflow_pages(app):
     assert c.get(f"/workflows/{divs['Secretarial']}").status_code == 200
     assert c.get(f"/workflows/{divs['Accounting']}").status_code == 200
     assert c.get(f"/workflows/{divs['Payroll']}").status_code == 302  # monthly -> month-end board
+
+
+def test_trainee_sees_only_allocated_work(app):
+    from models import Client, User
+    c = app.test_client(); login(c, "aisha.patel@example.com")
+    with app.app_context():
+        me = User.query.filter_by(email="aisha.patel@example.com").first()
+        assert me.role_label == "Trainee"
+        mine = Task.query.filter_by(assignee_id=me.id).first()
+        other = Task.query.filter(Task.assignee_id != me.id, Task.reviewer_id != me.id).first()
+        other_title_client = other.client.name if other.client else None
+        my_id, other_id = mine.id, other.id
+        my_divs = {t.division.name for t in Task.query.filter_by(assignee_id=me.id)}
+        foreign_client = Client.query.filter(~Client.id.in_(
+            [t.client_id for t in Task.query.filter_by(assignee_id=me.id) if t.client_id])).first()
+    # can open own job, not someone else's
+    assert c.get(f"/tasks/{my_id}").status_code == 200
+    assert c.get(f"/tasks/{other_id}").status_code == 403
+    assert c.post(f"/tasks/{other_id}/action", data={"action": "comment", "comment": "x", "csrf_token": "tok"}).status_code == 403
+    # task list + CSV only contain own jobs
+    html = c.get("/tasks?period=all").get_data(as_text=True)
+    assert f"/tasks/{my_id}?" in html and f"/tasks/{other_id}?" not in html
+    csv_text = c.get("/tasks/export.csv?period=all").get_data(as_text=True)
+    with app.app_context():
+        assert all(line.split(",")[6] in ("Assignee", "Aisha Patel") for line in csv_text.strip().splitlines())
+    # clients: only allocated ones
+    if foreign_client:
+        assert c.get(f"/clients/{foreign_client.id}").status_code == 403
+    # menu only shows the workflows with work allocated to them
+    dash = c.get("/").get_data(as_text=True)
+    assert "the work allocated to you" in dash and "Team workload" not in dash
+    for name in ("Payroll", "Secretarial", "Taxation"):
+        if name not in my_divs:
+            assert f"> {name}</a>" not in dash
+    assert "Recurring tasks" not in dash and c.get("/templates").status_code == 403
+    assert "Trainee · Sign out" in dash
+
+
+def test_allocation_appears_and_reallocation_moves_jobs(app):
+    from models import Client, ClientService, Division, User
+    with app.app_context():
+        tpl = TaskTemplate.query.filter_by(name="CIPC annual return").first()
+        trainee = User.query.filter_by(email="kabelo.molefe@example.com").first()  # Annual Financials trainee
+        newbie = User(email="new.trainee@example.com", name="New Trainee", role="staff")
+        db.session.add(newbie)
+        cl = Client(name="Alloc Test Co", code="ALLOC", year_end_month=2, anniversary_month=int(__import__("datetime").date.today().month),
+                    deadline_day=25, active=True)
+        db.session.add(cl); db.session.commit()
+        sec_id, cl_id, tpl_id, newbie_id, trainee_id = tpl.division_id, cl.id, tpl.id, newbie.id, trainee.id
+    n = app.test_client(); login(n, "new.trainee@example.com")
+    assert "Secretarial</a>" not in n.get("/").get_data(as_text=True)       # nothing allocated yet
+    m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"svc_{tpl_id}": "on", f"assignee_{tpl_id}": newbie_id})
+    dash = n.get("/").get_data(as_text=True)
+    assert "Secretarial</a>" in dash and "Alloc Test Co" in n.get("/clients").get_data(as_text=True)
+    with app.app_context():
+        job = Task.query.filter_by(client_id=cl_id, template_id=tpl_id).one()
+        assert job.assignee_id == newbie_id
+        job_id = job.id
+    assert n.get(f"/tasks/{job_id}").status_code == 200
+    # re-allocate to another trainee: the open job follows, and the first trainee loses access
+    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"svc_{tpl_id}": "on", f"assignee_{tpl_id}": trainee_id})
+    with app.app_context():
+        assert db.session.get(Task, job_id).assignee_id == trainee_id
+    assert n.get(f"/tasks/{job_id}").status_code == 403

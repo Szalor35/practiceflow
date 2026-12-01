@@ -34,6 +34,7 @@ from models import (
     OPEN_STATUSES,
     PRIORITIES,
     ROLES,
+    ROLE_LABELS,
     STATUS_LABELS,
     STATUSES,
     BOARD_TYPES,
@@ -68,6 +69,10 @@ from services import (
     pipeline_columns,
     pipeline_summary,
     refresh_client_due_dates,
+    can_view_task,
+    scope_tasks,
+    visible_client_ids,
+    visible_division_ids,
     send_deadline_reminders,
     pending_reminders,
     stage_action,
@@ -286,11 +291,22 @@ def create_app(test_config: dict | None = None) -> Flask:
             "VAT_CATEGORIES": VAT_CATEGORIES,
             "DEADLINE_DAYS": DEADLINE_DAYS,
             "SERVICE_FREQUENCIES": SERVICE_FREQUENCIES,
-            "nav_workflows": (
-                Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
-                if g.get("user") else []
-            ),
+            "ROLE_LABELS": ROLE_LABELS,
+            "nav_workflows": nav_workflows(),
         }
+
+    def nav_workflows():
+        """Workflow menu. Trainees only see the workflows where work is allocated to them."""
+        if not g.get("user"):
+            return []
+        divs = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
+        allowed = visible_division_ids(g.user)
+        return divs if allowed is None else [d for d in divs if d.id in allowed]
+
+    def visible_clients_query():
+        q = Client.query.filter_by(active=True)
+        ids = visible_client_ids(g.user)
+        return q if ids is None else q.filter(Client.id.in_(ids or {-1}))
 
     @app.template_filter("dt")
     def fmt_dt(v):
@@ -386,7 +402,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not valid_period(period):
             period = current_period()
         division_id = int_or_none(request.args.get("division"))
-        data = dashboard_data(period, today(), division_id)
+        data = dashboard_data(period, today(), division_id, g.user)
         my_tasks = (
             Task.query.filter(Task.assignee_id == g.user.id, Task.status.in_(OPEN_STATUSES))
             .order_by(Task.due_date.is_(None), Task.due_date)
@@ -400,18 +416,18 @@ def create_app(test_config: dict | None = None) -> Flask:
             "dashboard.html",
             period=period,
             periods=available_periods(today()),
-            divisions=Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all(),
+            divisions=nav_workflows(),
             division_id=division_id,
             my_tasks=my_tasks,
             to_review=to_review,
-            pipelines=pipeline_summary(today()),
+            pipelines=pipeline_summary(today(), g.user),
             **data,
         )
 
     # ------------------------------------------------------------------ tasks
     def filtered_tasks():
         a = request.args
-        q = Task.query.outerjoin(Client)
+        q = scope_tasks(Task.query.outerjoin(Client), g.user)
         period = a.get("period", "")
         if period == "" and not any(a.get(k) for k in ("overdue", "q", "client")):
             period = current_period()
@@ -458,9 +474,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             tasks=items,
             period=period,
             periods=available_periods(today()),
-            divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
-            users=User.query.filter_by(active=True).order_by(User.name).all(),
-            clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+            divisions=nav_workflows(),
+            users=[g.user] if g.user.is_trainee else User.query.filter_by(active=True).order_by(User.name).all(),
+            clients=visible_clients_query().order_by(Client.name).all(),
             args=request.args,
         )
 
@@ -496,12 +512,16 @@ def create_app(test_config: dict | None = None) -> Flask:
                 return redirect(url_for("task_new"))
             if not g.user.is_manager and g.user.division_id and division_id != g.user.division_id:
                 abort(403)
+            client_id = int_or_none(f.get("client_id"))
+            allowed = visible_client_ids(g.user)
+            if allowed is not None and client_id and client_id not in allowed:
+                abort(403)
             t = Task(
                 title=f["title"].strip(),
                 period=period,
                 client_id=int_or_none(f.get("client_id")),
                 division_id=division_id,
-                assignee_id=int_or_none(f.get("assignee_id")) or g.user.id,
+                assignee_id=g.user.id if g.user.is_trainee else (int_or_none(f.get("assignee_id")) or g.user.id),
                 reviewer_id=int_or_none(f.get("reviewer_id")),
                 due_date=parse_date(f.get("due_date")),
                 priority=f.get("priority") if f.get("priority") in dict(PRIORITIES) else "normal",
@@ -519,8 +539,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             period=current_period(),
             periods=available_periods(today()),
             divisions=Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all(),
-            users=User.query.filter_by(active=True).order_by(User.name).all(),
-            clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+            users=[g.user] if g.user.is_trainee else User.query.filter_by(active=True).order_by(User.name).all(),
+            clients=visible_clients_query().order_by(Client.name).all(),
             preset_client=int_or_none(request.args.get("client")),
         )
 
@@ -528,6 +548,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         t = db.session.get(Task, task_id)
         if not t:
             abort(404)
+        if not can_view_task(g.user, t):
+            abort(403)
         return t
 
     @app.route("/tasks/<int:task_id>")
@@ -623,7 +645,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
         show = request.args.get("show", "open")
         period = request.args.get("period", "")
-        # Clerks only see their own work; managers, partners and admins see everything.
+        # Trainees only see their own work; managers, partners and admins see everything.
         overview = g.user.is_manager
 
         def scoped(q):
@@ -778,10 +800,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         period = request.args.get("period") or current_period()
         if not valid_period(period):
             period = current_period()
-        divisions = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
+        divisions = nav_workflows()
         division_id = int_or_none(request.args.get("division"))
         show_all = request.args.get("all") == "1"
-        q = Task.query.filter(Task.period == period, Task.client_id.isnot(None))
+        q = scope_tasks(Task.query.filter(Task.period == period, Task.client_id.isnot(None)), g.user)
         if division_id:
             q = q.filter(Task.division_id == division_id)
         if not show_all:
@@ -789,7 +811,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         tasks_ = q.all()
         hidden = 0
         if not show_all:
-            hq = Task.query.outerjoin(TaskTemplate, Task.template_id == TaskTemplate.id).filter(
+            hq = scope_tasks(Task.query, g.user).outerjoin(TaskTemplate, Task.template_id == TaskTemplate.id).filter(
                 Task.period == period, Task.client_id.isnot(None),
                 or_(Task.template_id.is_(None), TaskTemplate.show_on_board.is_(False)))
             if division_id:
@@ -815,6 +837,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     def clients():
         show = request.args.get("show", "active")
         q = Client.query
+        allowed = visible_client_ids(g.user)
+        if allowed is not None:
+            q = q.filter(Client.id.in_(allowed or {-1}))
         if show == "active":
             q = q.filter_by(active=True)
         elif show == "inactive":
@@ -825,11 +850,11 @@ def create_app(test_config: dict | None = None) -> Flask:
                              Client.vat_number.ilike(like)))
         items = q.order_by(Client.name).all()
         open_counts = dict(
-            db.session.query(Task.client_id, db.func.count(Task.id))
+            scope_tasks(db.session.query(Task.client_id, db.func.count(Task.id)), g.user)
             .filter(Task.status.in_(OPEN_STATUSES)).group_by(Task.client_id).all()
         )
         overdue_counts = dict(
-            db.session.query(Task.client_id, db.func.count(Task.id))
+            scope_tasks(db.session.query(Task.client_id, db.func.count(Task.id)), g.user)
             .filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today()).group_by(Task.client_id).all()
         )
         return render_template("clients.html", clients=items, show=show, open_counts=open_counts,
@@ -854,6 +879,24 @@ def create_app(test_config: dict | None = None) -> Flask:
         c.partner_id = int_or_none(f.get("partner_id"))
         c.notes = f.get("notes", "")
         c.active = f.get("active") == "on"
+
+    def reallocate_open_jobs(svc: ClientService, assignee_id, reviewer_id) -> int:
+        """When a client's service is allocated to someone else, their open jobs follow."""
+        n = 0
+        for t in Task.query.filter(Task.service_id == svc.id, Task.status.in_(OPEN_STATUSES)).all():
+            changes = []
+            if t.assignee_id != assignee_id:
+                u = db.session.get(User, assignee_id) if assignee_id else None
+                changes.append(f"Re-allocated to {u.display_name if u else 'nobody'}")
+                t.assignee_id = assignee_id
+            if t.template and t.template.requires_review and t.reviewer_id != reviewer_id:
+                u = db.session.get(User, reviewer_id) if reviewer_id else None
+                changes.append(f"Reviewer changed to {u.display_name if u else 'nobody'}")
+                t.reviewer_id = reviewer_id
+            if changes:
+                db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, comment="; ".join(changes)))
+                n += 1
+        return n
 
     def client_form(c, is_new):
         return render_template("client_form.html", client=c, is_new=is_new,
@@ -902,9 +945,16 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def client_detail(client_id):
         c = db.session.get(Client, client_id) or abort(404)
+        allowed = visible_client_ids(g.user)
+        if allowed is not None and c.id not in allowed:
+            abort(403)
         templates = TaskTemplate.query.filter_by(active=True).join(Division).order_by(Division.sort_order, Division.name, TaskTemplate.name).all()
         services = {s.template_id: s for s in c.services}
-        history = Task.query.filter_by(client_id=c.id).order_by(Task.period.desc(), Task.due_date).limit(200).all()
+        if g.user.is_trainee:  # only the services allocated to them
+            templates = [tp for tp in templates if services.get(tp.id) and services[tp.id].active
+                         and g.user.id in (services[tp.id].assignee_id, services[tp.id].reviewer_id)]
+        history = scope_tasks(Task.query.filter_by(client_id=c.id), g.user).order_by(
+            Task.period.desc(), Task.due_date).limit(200).all()
         return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
                                users=User.query.filter_by(active=True).order_by(User.name).all())
 
@@ -914,7 +964,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         c = db.session.get(Client, client_id) or abort(404)
         f = request.form
         existing = {s.template_id: s for s in c.services}
-        touched = []
+        touched, moved_jobs = [], 0
         for tpl in TaskTemplate.query.filter_by(active=True).all():
             on = f.get(f"svc_{tpl.id}") == "on"
             assignee = int_or_none(f.get(f"assignee_{tpl.id}"))
@@ -925,6 +975,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                     s = ClientService(client_id=c.id, template_id=tpl.id)
                     db.session.add(s)
                 s.active = True
+                if s.id and (s.assignee_id != assignee or s.reviewer_id != reviewer):
+                    moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
                 s.assignee_id = assignee
                 s.reviewer_id = reviewer
                 freq = f.get(f"freq_{tpl.id}")
@@ -935,12 +987,13 @@ def create_app(test_config: dict | None = None) -> Flask:
                 s.active = False
         db.session.commit()
         created = generate_tasks_for_period(current_period(), g.user, service_ids=touched) if touched else 0
-        flash(f"Services saved.{f' {created} task(s) created for this month.' if created else ''}", "success")
+        flash("Services saved." + (f" {created} job(s) created for this month." if created else "")
+              + (f" {moved_jobs} open job(s) moved to the new allocation." if moved_jobs else ""), "success")
         return redirect(url_for("client_detail", client_id=c.id))
 
     # ------------------------------------------------------------------ templates
     @app.route("/templates")
-    @login_required
+    @manager_required
     def templates_list():
         tpls = TaskTemplate.query.join(Division).order_by(Division.sort_order, Division.name, TaskTemplate.name).all()
         usage = dict(db.session.query(ClientService.template_id, db.func.count(ClientService.id))
@@ -1114,7 +1167,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.cli.command("send-reminders")
     def cli_send_reminders():
-        """Email clerks about jobs due in 2 days (run once a day, e.g. 07:00)."""
+        """Email trainees about jobs due in 2 days (run once a day, e.g. 07:00)."""
         click.echo(send_deadline_reminders(today(), os.environ.get("APP_URL", "")))
 
     # ------------------------------------------------------------------ errors

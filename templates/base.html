@@ -31,10 +31,10 @@
     <div class="brand"><span class="logo">✓</span>{{ firm_name }}</div>
     <a href="{{ url_for('dashboard') }}" class="{{ 'active' if ep == 'dashboard' }}">{{ icon('dash') }} Dashboard</a>
     <a href="{{ url_for('tasks', assignee='me', status='open', period='all') }}" class="{{ 'active' if ep == 'tasks' and request.args.get('assignee') == 'me' }}">{{ icon('me') }} My work</a>
-    <a href="{{ url_for('tasks') }}" class="{{ 'active' if (ep in ('tasks','task_detail','task_new') and request.args.get('assignee') != 'me') }}">{{ icon('tasks') }} All tasks</a>
+    <a href="{{ url_for('tasks') }}" class="{{ 'active' if (ep in ('tasks','task_detail','task_new') and request.args.get('assignee') != 'me') }}">{{ icon('tasks') }} {{ 'My tasks' if g.user.is_trainee else 'All tasks' }}</a>
     <a href="{{ url_for('board') }}" class="{{ 'active' if ep == 'board' and not request.args.get('all') }}">{{ icon('board') }} Month-end board</a>
-    <a href="{{ url_for('clients') }}" class="{{ 'active' if ep.startswith('client') }}">{{ icon('clients') }} Clients</a>
-    <a href="{{ url_for('templates_list') }}" class="{{ 'active' if ep.startswith('template') }}">{{ icon('tpl') }} Recurring tasks</a>
+    <a href="{{ url_for('clients') }}" class="{{ 'active' if ep.startswith('client') }}">{{ icon('clients') }} {{ 'My clients' if g.user.is_trainee else 'Clients' }}</a>
+    {% if g.user.is_manager %}<a href="{{ url_for('templates_list') }}" class="{{ 'active' if ep.startswith('template') }}">{{ icon('tpl') }} Recurring tasks</a>{% endif %}
     <div class="section">Workflows</div>
     {% for d in nav_workflows %}
     <a href="{{ url_for('workflow', division_id=d.id) }}" class="{{ 'active' if (ep == 'workflow' and request.view_args.division_id == d.id) or (ep == 'board' and request.args.get('all') and request.args.get('division') == d.id|string) }}">{{ icon('flow' if d.is_pipeline else 'tasks') }} {{ d.name }}</a>
@@ -53,7 +53,7 @@
       {% if g.user.picture %}<img class="avatar" src="{{ g.user.picture }}" alt="" referrerpolicy="no-referrer">{% else %}<span class="avatar">{{ g.user.initials }}</span>{% endif %}
       <div class="who">
         <div>{{ g.user.display_name }}</div>
-        <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ g.user.role|capitalize }} · Sign out</button></form>
+        <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ g.user.role_label }} · Sign out</button></form>
       </div>
     </div>
   </nav>

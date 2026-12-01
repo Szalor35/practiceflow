@@ -9,7 +9,7 @@
 </div>
 
 {% if not tpl %}
-  <div class="card empty">This workflow has no recurring tasks with stages yet. A manager can add stages under <a href="{{ url_for('templates_list') }}">Recurring tasks</a>.</div>
+  <div class="card empty">This workflow has no recurring tasks with stages yet. A manager can add stages under Recurring tasks.</div>
 {% else %}
 {% if templates|length > 1 %}
 <div class="tabs" role="tablist">
@@ -19,9 +19,9 @@
 
 {% if overview and summary %}
 <section class="card flush" style="margin-bottom:14px">
-  <div class="card-head" style="padding:14px 16px 0"><h2>Outstanding by clerk</h2><span class="small muted">Open {{ tpl.name|lower }} jobs, all months · click a number to filter</span></div>
+  <div class="card-head" style="padding:14px 16px 0"><h2>Outstanding by trainee</h2><span class="small muted">Open {{ tpl.name|lower }} jobs, all months · click a number to filter</span></div>
   <div class="table-wrap"><table class="wl-table">
-    <thead><tr><th>Clerk</th><th class="right">Open</th><th class="right">Not started</th><th class="right">With clerk</th><th class="right">Review notes</th><th class="right">With manager</th><th class="right">With partner</th><th class="right">With client</th><th class="right">Overdue</th></tr></thead>
+    <thead><tr><th>Trainee</th><th class="right">Open</th><th class="right">Not started</th><th class="right">With trainee</th><th class="right">Review notes</th><th class="right">With manager</th><th class="right">With partner</th><th class="right">With client</th><th class="right">Overdue</th></tr></thead>
     <tbody>
     {% set base = {'division_id': division.id, 't': tpl.id} %}
     {% for r in summary %}{% set uid = r.user.id if r.user else '' %}
@@ -29,7 +29,7 @@
         <td>{{ person(r.user) }}</td>
         <td class="right num"><a href="{{ url_for('workflow', assignee=uid, **base) }}">{{ r.open }}</a></td>
         <td class="right num">{{ r.not_started or '–' }}</td>
-        <td class="right num">{% if r.Clerk %}<a href="{{ url_for('workflow', assignee=uid, action='Clerk', **base) }}">{{ r.Clerk }}</a>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.Trainee %}<a href="{{ url_for('workflow', assignee=uid, action='Trainee', **base) }}">{{ r.Trainee }}</a>{% else %}–{% endif %}</td>
         <td class="right num">{% if r.returned %}<span class="badge overdue">↩ {{ r.returned }}</span>{% else %}–{% endif %}</td>
         <td class="right num">{% if r.Manager %}<a href="{{ url_for('workflow', assignee=uid, action='Manager', **base) }}">{{ r.Manager }}</a>{% else %}–{% endif %}</td>
         <td class="right num">{% if r.Partner %}<a href="{{ url_for('workflow', assignee=uid, action='Partner', **base) }}">{{ r.Partner }}</a>{% else %}–{% endif %}</td>
@@ -39,7 +39,7 @@
     {% endfor %}
       <tr style="font-weight:650"><td>Total</td>
         <td class="right num">{{ summary|sum(attribute='open') }}</td><td class="right num">{{ summary|sum(attribute='not_started') }}</td>
-        <td class="right num">{{ summary|sum(attribute='Clerk') }}</td><td class="right num">{{ summary|sum(attribute='returned') }}</td>
+        <td class="right num">{{ summary|sum(attribute='Trainee') }}</td><td class="right num">{{ summary|sum(attribute='returned') }}</td>
         <td class="right num">{{ summary|sum(attribute='Manager') }}</td><td class="right num">{{ summary|sum(attribute='Partner') }}</td>
         <td class="right num">{{ summary|sum(attribute='Client') }}</td><td class="right num">{{ summary|sum(attribute='overdue') }}</td></tr>
     </tbody>
@@ -52,8 +52,8 @@
   <input type="search" name="q" value="{{ args.get('q','') }}" placeholder="Search client…" aria-label="Search client">
   <select name="period" aria-label="Month"><option value="">All months</option>{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select>
   <select name="show" aria-label="Show"><option value="open">Open jobs</option><option value="done" {{ 'selected' if show=='done' }}>Completed</option><option value="all" {{ 'selected' if show=='all' }}>All</option></select>
-  <select name="action" aria-label="Waiting on"><option value="">Waiting on anyone</option>{% for a in ['Clerk','Manager','Partner','Client'] %}<option value="{{ a }}" {{ 'selected' if args.get('action') == a }}>Waiting on {{ a|lower }}</option>{% endfor %}</select>
-  {% if overview %}<select name="assignee" aria-label="Clerk"><option value="">All clerks</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
+  <select name="action" aria-label="Waiting on"><option value="">Waiting on anyone</option>{% for a in ['Trainee','Manager','Partner','Client'] %}<option value="{{ a }}" {{ 'selected' if args.get('action') == a }}>Waiting on {{ a|lower }}</option>{% endfor %}</select>
+  {% if overview %}<select name="assignee" aria-label="Trainee"><option value="">All trainees</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
   <button class="btn">Filter</button>
   <span class="small muted">{{ tpl.schedule_text }}</span>
 </form>

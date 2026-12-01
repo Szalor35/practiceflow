@@ -10,6 +10,8 @@ from flask_sqlalchemy import SQLAlchemy
 db = SQLAlchemy()
 
 ROLES = ["staff", "manager", "partner", "admin"]
+# "staff" is stored in the database; on screen it is called Trainee.
+ROLE_LABELS = {"staff": "Trainee", "manager": "Manager", "partner": "Partner", "admin": "Admin"}
 
 # Ordered workflow. `key` is stored in the DB; `label` is shown to people.
 STATUSES = [
@@ -45,7 +47,7 @@ BOARD_TYPES = [
 # ticked before the stage can be completed. An item ending in "| vat" only applies in VAT periods.
 # The last stage is the finish line: reaching it completes the job.
 STAGE_KINDS = {"client": "awaiting_client", "review": "review", "partner": "review", "vat": "in_progress"}
-STAGE_ACTOR = {"": "Clerk", "vat": "Clerk", "client": "Client", "review": "Manager", "partner": "Partner"}
+STAGE_ACTOR = {"": "Trainee", "vat": "Trainee", "client": "Client", "review": "Manager", "partner": "Partner"}
 
 
 def parse_stages(text: str | None) -> list[dict]:
@@ -71,7 +73,7 @@ def status_for_stage(stages: list[dict], idx: int, returned: bool = False) -> st
     if idx >= len(stages) - 1:
         return "completed"
     if returned:
-        return "in_progress"  # back with the clerk to clear review notes
+        return "in_progress"  # back with the trainee to clear review notes
     return STAGE_KINDS.get(stages[idx]["kind"], "in_progress")
 
 
@@ -180,6 +182,15 @@ class User(db.Model):
     def is_manager(self):
         """Managers, partners and admins can sign off reviews and manage work."""
         return self.role in ("manager", "partner", "admin")
+
+    @property
+    def is_trainee(self):
+        """Trainees only ever see the work allocated to them."""
+        return self.role == "staff"
+
+    @property
+    def role_label(self):
+        return ROLE_LABELS.get(self.role, self.role.capitalize())
 
     @property
     def is_partner(self):
@@ -356,7 +367,7 @@ class Task(db.Model):
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     status = db.Column(db.String(30), nullable=False, default="not_started", index=True)
     stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
-    returned = db.Column(db.Boolean, default=False)  # sent back to the clerk with review notes
+    returned = db.Column(db.Boolean, default=False)  # sent back to the trainee with review notes
     vat_due = db.Column(db.Boolean, default=False)  # a VAT return falls due in this period
     vat_due_date = db.Column(db.Date)
     partner_id = db.Column(db.Integer, db.ForeignKey("user.id"))
@@ -430,13 +441,13 @@ class Task(db.Model):
 
     @property
     def action_by(self) -> str:
-        """Who has to act next: Clerk / Manager / Partner / Client."""
+        """Who has to act next: Trainee / Manager / Partner / Client."""
         if self.is_done:
             return ""
         st = self.current_stage
         if st is None or self.returned:
-            return "Clerk"
-        return STAGE_ACTOR.get(st["kind"], "Clerk")
+            return "Trainee"
+        return STAGE_ACTOR.get(st["kind"], "Trainee")
 
     def stage_checklist(self, stage_name: str):
         return [(i, c) for i, c in enumerate(self.checklist) if c.get("stage") == stage_name]
@@ -495,7 +506,7 @@ class GenerationLog(db.Model):
 
 
 class ReviewNote(db.Model):
-    """A review point raised by the manager/partner, answered and cleared by the clerk."""
+    """A review point raised by the manager/partner, answered and cleared by the trainee."""
 
     id = db.Column(db.Integer, primary_key=True)
     task_id = db.Column(db.Integer, db.ForeignKey("task.id"), nullable=False, index=True)

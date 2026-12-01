@@ -115,11 +115,52 @@ def ensure_period_generated(period: str):
 
 
 # --------------------------------------------------------------------------- permissions
+# --------------------------------------------------------------------------- visibility
+def is_own_task(user: User, task: Task) -> bool:
+    return user.id in (task.assignee_id, task.reviewer_id, task.partner_id)
+
+
+def scope_tasks(q, user: User | None):
+    """Restrict a Task query to what `user` may see. Trainees: only work allocated to them."""
+    if user is not None and user.is_trainee:
+        q = q.filter(db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id, Task.partner_id == user.id))
+    return q
+
+
+def can_view_task(user: User, task: Task) -> bool:
+    return not user.is_trainee or is_own_task(user, task)
+
+
+def visible_client_ids(user: User) -> set[int] | None:
+    """Clients a trainee is allocated to (via a service or a task); None = all clients."""
+    if not user.is_trainee:
+        return None
+    ids = {cid for (cid,) in db.session.query(ClientService.client_id).filter(
+        ClientService.active.is_(True),
+        db.or_(ClientService.assignee_id == user.id, ClientService.reviewer_id == user.id))}
+    ids |= {cid for (cid,) in scope_tasks(db.session.query(Task.client_id), user).filter(Task.client_id.isnot(None))}
+    return ids
+
+
+def visible_division_ids(user: User) -> set[int] | None:
+    """Workflows that show up in a trainee's menu: the ones they have allocations or jobs in."""
+    if not user.is_trainee:
+        return None
+    ids = {d for (d,) in db.session.query(TaskTemplate.division_id).join(
+        ClientService, ClientService.template_id == TaskTemplate.id).filter(
+        ClientService.active.is_(True), ClientService.assignee_id == user.id)}
+    ids |= {d for (d,) in scope_tasks(db.session.query(Task.division_id), user).filter(
+        Task.status.in_(OPEN_STATUSES))}
+    return ids
+
+
 def can_edit_task(user: User, task: Task) -> bool:
     if user.is_admin:
         return True
-    if user.id in (task.assignee_id, task.reviewer_id, task.partner_id):
+    if is_own_task(user, task):
         return True
+    if user.is_trainee:
+        return False  # trainees only work on what is allocated to them
     if user.division_id is None:
         return user.is_manager
     return user.division_id == task.division_id
@@ -159,20 +200,20 @@ def completion_pct(counts) -> int:
     return round(100 * sum(counts[s] for s in DONE_STATUSES) / total)
 
 
-def dashboard_data(period: str, today: date, division_id: int | None = None):
-    base = Task.query.filter(Task.period == period)
+def dashboard_data(period: str, today: date, division_id: int | None = None, user: User | None = None):
+    base = scope_tasks(Task.query.filter(Task.period == period), user)
     if division_id:
         base = base.filter(Task.division_id == division_id)
     tasks = base.all()
 
     counts = status_counts(tasks)
 
-    overdue_q = Task.query.filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today)
+    overdue_q = scope_tasks(Task.query.filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today), user)
     if division_id:
         overdue_q = overdue_q.filter(Task.division_id == division_id)
     overdue = overdue_q.order_by(Task.due_date).all()
 
-    soon_q = Task.query.filter(
+    soon_q = scope_tasks(Task.query, user).filter(
         Task.status.in_(OPEN_STATUSES), Task.due_date >= today, Task.due_date <= today + timedelta(days=7)
     )
     if division_id:
@@ -193,6 +234,8 @@ def dashboard_data(period: str, today: date, division_id: int | None = None):
             continue
         if d.is_pipeline:  # annual workflows are shown by stage instead (pipeline_summary)
             continue
+        if user is not None and user.is_trainee and not by_div[d.id]:
+            continue
         dc = status_counts(by_div[d.id])
         division_rows.append(
             {
@@ -206,7 +249,7 @@ def dashboard_data(period: str, today: date, division_id: int | None = None):
 
     # per staff member (open work across all periods + this period's completions)
     staff = defaultdict(lambda: {"open": 0, "overdue": 0, "done": 0, "review": 0})
-    open_q = Task.query.filter(Task.status.in_(OPEN_STATUSES))
+    open_q = scope_tasks(Task.query.filter(Task.status.in_(OPEN_STATUSES)), user)
     if division_id:
         open_q = open_q.filter(Task.division_id == division_id)
     for t in open_q.all():
@@ -231,7 +274,7 @@ def dashboard_data(period: str, today: date, division_id: int | None = None):
     for i in range(5, -1, -1):
         py, pm = add_months(y, m, -i)
         p = f"{py:04d}-{pm:02d}"
-        q = Task.query.filter(Task.period == p)
+        q = scope_tasks(Task.query.filter(Task.period == p), user)
         if division_id:
             q = q.filter(Task.division_id == division_id)
         ts = q.all()
@@ -253,7 +296,7 @@ def dashboard_data(period: str, today: date, division_id: int | None = None):
             }
         )
 
-    recent_q = TaskUpdate.query.join(Task)
+    recent_q = scope_tasks(TaskUpdate.query.join(Task), user)
     if division_id:
         recent_q = recent_q.filter(Task.division_id == division_id)
     recent = recent_q.order_by(TaskUpdate.created_at.desc()).limit(12).all()
@@ -292,7 +335,7 @@ def pipeline_columns(template: TaskTemplate, tasks):
     return cols
 
 
-def pipeline_summary(today: date):
+def pipeline_summary(today: date, user: User | None = None):
     """Open annual jobs per pipeline division and template, counted by stage (for the dashboard)."""
     out = []
     for d in Division.query.filter_by(active=True, board_type="pipeline").order_by(Division.sort_order, Division.name):
@@ -301,7 +344,10 @@ def pipeline_summary(today: date):
             defs = tpl.stage_defs
             if not defs:
                 continue
-            open_tasks = Task.query.filter(Task.template_id == tpl.id, Task.status.in_(OPEN_STATUSES)).all()
+            open_tasks = scope_tasks(Task.query.filter(Task.template_id == tpl.id,
+                                                       Task.status.in_(OPEN_STATUSES)), user).all()
+            if user is not None and user.is_trainee and not open_tasks:
+                continue
             counts = [0] * (len(defs) + 1)
             for t in open_tasks:
                 counts[t.stage_index + 1] += 1
@@ -320,7 +366,7 @@ class StageError(Exception):
     """A workflow action that isn't allowed right now; the message is shown to the user."""
 
 
-def is_clerk_for(user: User, task: Task) -> bool:
+def is_trainee_for(user: User, task: Task) -> bool:
     return user.id == task.assignee_id or can_manage_task(user, task)
 
 
@@ -344,15 +390,15 @@ def available_actions(user: User, task: Task) -> set[str]:
         return acts
     st = task.current_stage
     if st is None:
-        if is_clerk_for(user, task):
+        if is_trainee_for(user, task):
             acts.add("start")
     elif task.returned:
-        if is_clerk_for(user, task):
+        if is_trainee_for(user, task):
             acts |= {"clear_note", "resubmit"}
     elif st["kind"] in ("review", "partner"):
         if can_review(user, task, st["kind"]):
             acts |= {"approve", "send_back"}
-    elif is_clerk_for(user, task):
+    elif is_trainee_for(user, task):
         acts.add("complete")
     if can_manage_task(user, task) and task.stage_index > 0:
         acts.add("move_back")
@@ -421,16 +467,16 @@ def stage_action(user: User, task: Task, action: str, comment: str = "", notes: 
     if action == "send_back":
         notes = [n.strip() for n in (notes or []) if n.strip()]
         if not notes:
-            raise StageError("Add at least one review note (one per line) so the clerk knows what to fix.")
+            raise StageError("Add at least one review note (one per line) so the trainee knows what to fix.")
         rnd = 1 + max([n.round for n in task.review_notes if n.stage == here] or [0])
         for text in notes:
             db.session.add(ReviewNote(task_id=task.id, stage=here, round=rnd, text=text, raised_by_id=user.id))
         task.returned = True
         task.status = status_for_stage(defs, task.stage_index, True)
         task.updated_at = utcnow()
-        _log(task, user, (comment + "\n" if comment else "") + f"Sent back to clerk with {len(notes)} review note(s)",
+        _log(task, user, (comment + "\n" if comment else "") + f"Sent back to trainee with {len(notes)} review note(s)",
              here, old_status=old_status)
-        return f"Sent back to {task.assignee.display_name if task.assignee else 'the clerk'} with {len(notes)} review note(s)."
+        return f"Sent back to {task.assignee.display_name if task.assignee else 'the trainee'} with {len(notes)} review note(s)."
 
     if action == "clear_note":
         note = db.session.get(ReviewNote, note_id or 0)
@@ -477,7 +523,7 @@ def reminder_date(due: date, days_before: int = REMINDER_DAYS_BEFORE) -> date:
 
 
 def pending_reminders(today: date) -> dict:
-    """Open jobs whose reminder is due today (or was missed) and not yet sent, grouped by clerk."""
+    """Open jobs whose reminder is due today (or was missed) and not yet sent, grouped by trainee."""
     from models import ReminderLog
 
     # a failed SMTP send is retried on the next run; "not configured" counts as handled (logged only)
@@ -495,7 +541,7 @@ def pending_reminders(today: date) -> dict:
 
 
 def send_deadline_reminders(today: date, app_url: str = "") -> dict:
-    """Email each clerk one summary of their jobs due soon. Safe to run more than once a day."""
+    """Email each trainee one summary of their jobs due soon. Safe to run more than once a day."""
     from mailer import send_email
     from models import ReminderLog, period_label
 
@@ -535,8 +581,8 @@ def send_deadline_reminders(today: date, app_url: str = "") -> dict:
 
 
 def workload_summary(template: TaskTemplate, today: date):
-    """Managers' view: open jobs per clerk, split by who has to act."""
-    rows = defaultdict(lambda: {"open": 0, "Clerk": 0, "Manager": 0, "Partner": 0, "Client": 0,
+    """Managers' view: open jobs per trainee, split by who has to act."""
+    rows = defaultdict(lambda: {"open": 0, "Trainee": 0, "Manager": 0, "Partner": 0, "Client": 0,
                                 "returned": 0, "overdue": 0, "not_started": 0})
     for t in Task.query.filter(Task.template_id == template.id, Task.status.in_(OPEN_STATUSES)).all():
         r = rows[t.assignee_id]

@@ -5,12 +5,12 @@
 <div class="topbar">
   <div>
     <h1>{{ period_label(period) }} dashboard</h1>
-    <div class="muted">Hello {{ g.user.display_name.split(' ')[0] }} — here's where every division stands.</div>
+    <div class="muted">Hello {{ g.user.display_name.split(' ')[0] }} — {{ "here's the work allocated to you." if g.user.is_trainee else "here's where every division stands." }}</div>
   </div>
   <form class="actions" method="get">
     <label class="sr-only" for="f-div">Division</label>
     <select id="f-div" name="division" onchange="this.form.submit()">
-      <option value="">All divisions</option>
+      <option value="">{{ 'All my workflows' if g.user.is_trainee else 'All divisions' }}</option>
       {% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if division_id == d.id }}>{{ d.name }}</option>{% endfor %}
     </select>
     <label class="sr-only" for="f-period">Month</label>
@@ -53,6 +53,7 @@
 
 <div class="grid g-main">
   <div class="stack">
+    {% if division_rows or not g.user.is_trainee %}
     <section class="card">
       <div class="card-head"><h2>Monthly workflows – progress</h2><a class="small" href="{{ url_for('board', period=period, division=qdiv) }}">Open month-end board →</a></div>
       {{ status_legend() }}
@@ -71,6 +72,7 @@
         </table></div>
       </details>
     </section>
+    {% endif %}
 
     {% for p in pipelines if p.rows and (not division_id or p.division.id == division_id) %}
     <section class="card">
@@ -102,6 +104,7 @@
       <div class="trend-labels">{% for t in trend %}<div>{{ period_label(t.period)[:3] }} {{ t.period[2:4] }}</div>{% endfor %}</div>
     </section>
 
+    {% if not g.user.is_trainee %}
     <section class="card flush">
       <div class="card-head" style="padding:16px 18px 0"><h2>Team workload</h2><span class="small muted">Open work across all months</span></div>
       <div class="table-wrap"><table>
@@ -119,6 +122,7 @@
         </tbody>
       </table></div>
     </section>
+    {% endif %}
   </div>
 
   <div class="stack">
