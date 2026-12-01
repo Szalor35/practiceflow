@@ -29,6 +29,13 @@
 <div class="shell">
   <nav class="nav" aria-label="Main">
     <div class="brand"><span class="logo">✓</span>{{ firm_name }}</div>
+    {% if view_choices %}{% set cur = g.user.view_scope or ('all' if g.user.is_admin else 'mine') %}
+    <form method="post" action="{{ url_for('set_view') }}" class="view-switch">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+      <label for="view-select">Showing</label>
+      <select id="view-select" name="view" onchange="this.form.submit()">{% for k, l in view_choices %}<option value="{{ k }}" {{ 'selected' if k == cur }}>{{ l }}</option>{% endfor %}</select>
+      <noscript><button class="btn sm">Go</button></noscript>
+    </form>{% endif %}
     <a href="{{ url_for('dashboard') }}" class="{{ 'active' if ep == 'dashboard' }}">{{ icon('dash') }} Dashboard</a>
     <a href="{{ url_for('tasks', assignee='me', status='open', period='all') }}" class="{{ 'active' if ep == 'tasks' and request.args.get('assignee') == 'me' }}">{{ icon('me') }} My work</a>
     <a href="{{ url_for('tasks') }}" class="{{ 'active' if (ep in ('tasks','task_detail','task_new') and request.args.get('assignee') != 'me') }}">{{ icon('tasks') }} {{ 'My tasks' if g.user.is_trainee else 'All tasks' }}</a>

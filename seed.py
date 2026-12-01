@@ -231,6 +231,8 @@ def seed_demo(today):
     for name, role, div in staff_spec:
         if role == "manager":
             divs[div].head_id = staff[name].id
+    # A partner who also runs a department (sees "My clients" by default, can switch to the department)
+    divs["Accounting"].head_id = staff["Lindiwe Zulu"].id
 
     by_div = {}
     partners = [staff[n] for n, r, _ in staff_spec if r == "partner"]

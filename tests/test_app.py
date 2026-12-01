@@ -104,6 +104,7 @@ def test_board_hides_year_end_work(app):
         generate_tasks_for_period("2027-02")  # Feb: AFS/CIPC/ITR/IRP6 fall due for some clients
     html = c.get("/board?period=2027-02").get_data(as_text=True)
     assert "Monthly accounting" in html and "CIPC annual return" not in html and "Provisional tax" not in html
+    c.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})   # whole firm
     html_all = c.get("/board?period=2027-02&all=1").get_data(as_text=True)
     assert "Provisional tax" in html_all
 
@@ -443,3 +444,34 @@ def test_services_and_standalone_vat_emp(app):
         assert "Monthly accounting" not in mar and "Payroll run" not in mar
     page = m.get(f"/clients/{ids['cid']}").get_data(as_text=True)
     assert "VAT submissions only" in page and "Save services" in page
+
+
+def test_partner_view_switch(app):
+    """Partners see their own clients by default, can switch to their department or the whole firm."""
+    from models import Client, Division, User
+    with app.app_context():
+        lz = User.query.filter_by(email="lindiwe.zulu@example.com").first()
+        assert Division.query.filter_by(name="Accounting").first().head_id == lz.id
+        own_clients = {c.id for c in Client.query.filter_by(partner_id=lz.id)}
+        total = Task.query.count()
+        acc_div = Division.query.filter_by(name="Accounting").first().id
+    c = app.test_client(); login(c, "lindiwe.zulu@example.com")
+    def rows():
+        csv_text = c.get("/tasks/export.csv?period=all").get_data(as_text=True)
+        return csv_text.strip().splitlines()[1:]
+    mine = rows()
+    with app.app_context():
+        names = {Client.query.get(i).name for i in own_clients}
+    assert mine and all(r.split(",")[2] in names or "Lindiwe" in r for r in mine)
+    html = c.get("/").get_data(as_text=True)
+    assert "Showing" in html and "Accounting department" in html and "Whole firm" in html
+    c.post("/view", data={"csrf_token": "tok", "view": "dept", "next": "/"})
+    dept = rows()
+    assert dept and all(r.split(",")[5] == "Accounting" for r in dept) and len(dept) != len(mine)
+    c.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})
+    assert len(rows()) == total
+    # trainees can't switch
+    t = app.test_client(); login(t, "aisha.patel@example.com")
+    before = len(t.get("/tasks/export.csv?period=all").get_data(as_text=True).splitlines())
+    t.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})
+    assert len(t.get("/tasks/export.csv?period=all").get_data(as_text=True).splitlines()) == before

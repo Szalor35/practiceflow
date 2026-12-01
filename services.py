@@ -160,10 +160,45 @@ def is_own_task(user: User, task: Task) -> bool:
     return user.id in (task.assignee_id, task.reviewer_id, task.partner_id)
 
 
+VIEW_SCOPES = ("mine", "dept", "all")
+
+
+def headed_division_ids(user: User) -> set[int]:
+    """Departments a manager/partner runs: divisions they head, plus their own division (managers)."""
+    ids = {d for (d,) in db.session.query(Division.id).filter(Division.head_id == user.id)}
+    if user.division_id and user.role == "manager":
+        ids.add(user.division_id)
+    return ids
+
+
+def default_scope(user: User) -> str:
+    return "all" if user.is_admin else "mine"
+
+
+def view_scope(user: User | None) -> str:
+    """The 'Showing' choice for this request (set by the app per session). Trainees are always 'mine'."""
+    if user is None:
+        return "all"
+    if user.is_trainee:
+        return "mine"
+    return getattr(user, "view_scope", None) or default_scope(user)
+
+
 def scope_tasks(q, user: User | None):
-    """Restrict a Task query to what `user` may see. Trainees: only work allocated to them."""
-    if user is not None and user.is_trainee:
-        q = q.filter(db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id, Task.partner_id == user.id))
+    """Restrict a Task query to what `user` may see / chose to see.
+    Trainees: only work allocated to them. Managers/partners: 'mine' = their clients and jobs,
+    'dept' = the departments they run, 'all' = the whole firm."""
+    if user is None:
+        return q
+    if user.is_trainee:
+        return q.filter(db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id, Task.partner_id == user.id))
+    scope = view_scope(user)
+    if scope == "mine":
+        my_clients = db.session.query(Client.id).filter(Client.partner_id == user.id)
+        return q.filter(db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id,
+                               Task.partner_id == user.id, Task.client_id.in_(my_clients)))
+    if scope == "dept":
+        return q.filter(Task.division_id.in_(headed_division_ids(user) or {-1}))
     return q
 
 
@@ -172,14 +207,30 @@ def can_view_task(user: User, task: Task) -> bool:
 
 
 def visible_client_ids(user: User) -> set[int] | None:
-    """Clients a trainee is allocated to (via a service or a task); None = all clients."""
-    if not user.is_trainee:
+    """Clients in the user's current view; None = all clients."""
+    scope = view_scope(user)
+    if scope == "all":
         return None
-    ids = {cid for (cid,) in db.session.query(ClientService.client_id).filter(
-        ClientService.active.is_(True),
-        db.or_(ClientService.assignee_id == user.id, ClientService.reviewer_id == user.id))}
+    if scope == "dept":
+        divs = headed_division_ids(user) or {-1}
+        ids = {cid for (cid,) in db.session.query(ClientService.client_id).join(
+            TaskTemplate, ClientService.template_id == TaskTemplate.id).filter(
+            ClientService.active.is_(True), TaskTemplate.division_id.in_(divs))}
+    else:
+        ids = {cid for (cid,) in db.session.query(ClientService.client_id).filter(
+            ClientService.active.is_(True),
+            db.or_(ClientService.assignee_id == user.id, ClientService.reviewer_id == user.id))}
+        if not user.is_trainee:
+            ids |= {cid for (cid,) in db.session.query(Client.id).filter(Client.partner_id == user.id)}
     ids |= {cid for (cid,) in scope_tasks(db.session.query(Task.client_id), user).filter(Task.client_id.isnot(None))}
     return ids
+
+
+def permitted_client_ids(user: User) -> set[int] | None:
+    """Clients the user may open at all. Only trainees are restricted; the 'Showing' switch is just a filter."""
+    if not user.is_trainee:
+        return None
+    return visible_client_ids(user)
 
 
 def visible_division_ids(user: User) -> set[int] | None:
@@ -622,11 +673,11 @@ def send_deadline_reminders(today: date, app_url: str = "") -> dict:
     return stats
 
 
-def workload_summary(template: TaskTemplate, today: date):
-    """Managers' view: open jobs per trainee, split by who has to act."""
+def workload_summary(template: TaskTemplate, today: date, user: User | None = None):
+    """Managers' view: open jobs per trainee, split by who has to act (within the current view)."""
     rows = defaultdict(lambda: {"open": 0, "Trainee": 0, "Manager": 0, "Partner": 0, "Client": 0,
                                 "returned": 0, "overdue": 0, "not_started": 0})
-    for t in Task.query.filter(Task.template_id == template.id, Task.status.in_(OPEN_STATUSES)).all():
+    for t in scope_tasks(Task.query.filter(Task.template_id == template.id, Task.status.in_(OPEN_STATUSES)), user).all():
         r = rows[t.assignee_id]
         r["open"] += 1
         r[t.action_by] += 1

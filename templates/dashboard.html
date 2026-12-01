@@ -5,7 +5,7 @@
 <div class="topbar">
   <div>
     <h1>{{ period_label(period) }} dashboard</h1>
-    <div class="muted">Hello {{ g.user.display_name.split(' ')[0] }} — {{ "here's the work allocated to you." if g.user.is_trainee else "here's where every division stands." }}</div>
+    <div class="muted">Hello {{ g.user.display_name.split(' ')[0] }} — {% if g.user.is_trainee %}here's the work allocated to you.{% else %}{% for k, l in view_choices if k == (g.user.view_scope or ('all' if g.user.is_admin else 'mine')) %}showing <b>{{ l|lower }}</b>.{% endfor %}{% endif %}</div>
   </div>
   <form class="actions" method="get">
     <label class="sr-only" for="f-div">Division</label>

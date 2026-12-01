@@ -77,7 +77,11 @@ from services import (
     refresh_client_vat,
     can_view_task,
     scope_tasks,
+    VIEW_SCOPES,
+    headed_division_ids,
+    view_scope,
     visible_client_ids,
+    permitted_client_ids,
     visible_division_ids,
     send_deadline_reminders,
     pending_reminders,
@@ -281,6 +285,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             u = db.session.get(User, uid)
             if u and u.active:
                 g.user = u
+                u.view_scope = session.get("view_scope") if session.get("view_scope") in VIEW_SCOPES else None
             else:
                 session.clear()
         if "csrf" not in session:
@@ -317,6 +322,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "SERVICE_FREQUENCIES": SERVICE_FREQUENCIES,
             "ROLE_LABELS": ROLE_LABELS,
             "nav_workflows": nav_workflows(),
+            "view_choices": view_choices(),
         }
 
     def nav_workflows():
@@ -326,6 +332,26 @@ def create_app(test_config: dict | None = None) -> Flask:
         divs = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
         allowed = visible_division_ids(g.user)
         return divs if allowed is None else [d for d in divs if d.id in allowed]
+
+    def view_choices():
+        """Options for the 'Showing' switch (managers, partners, admins)."""
+        u = g.get("user")
+        if not u or u.is_trainee:
+            return []
+        out = [("mine", "My clients")]
+        heads = Division.query.filter(Division.id.in_(headed_division_ids(u) or {-1})).order_by(Division.name).all()
+        if heads:
+            out.append(("dept", (" & ".join(d.name for d in heads)) + " department"))
+        out.append(("all", "Whole firm"))
+        return out
+
+    @app.route("/view", methods=["POST"])
+    @login_required
+    def set_view():
+        v = request.form.get("view")
+        if v in VIEW_SCOPES and not g.user.is_trainee:
+            session["view_scope"] = v
+        return redirect(safe_next(request.form.get("next")))
 
     def visible_clients_query():
         q = Client.query.filter_by(active=True)
@@ -537,7 +563,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             if not g.user.is_manager and g.user.division_id and division_id != g.user.division_id:
                 abort(403)
             client_id = int_or_none(f.get("client_id"))
-            allowed = visible_client_ids(g.user)
+            allowed = permitted_client_ids(g.user)
             if allowed is not None and client_id and client_id not in allowed:
                 abort(403)
             t = Task(
@@ -678,10 +704,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         overview = g.user.is_manager
 
         def scoped(q):
-            if not overview:
-                q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id,
-                                 Task.partner_id == g.user.id))
-            return q
+            return scope_tasks(q, g.user)
 
         q = scoped(Task.query.outerjoin(Client).filter(Task.template_id == tpl.id))
         if show == "open":
@@ -704,7 +727,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             tasks_ = [x for x in tasks_ if x.action_by == request.args["action"]]
         counts = {tp.id: scoped(Task.query.filter(Task.template_id == tp.id, Task.status.in_(OPEN_STATUSES))).count()
                   for tp in templates}
-        summary = workload_summary(tpl, today()) if overview else []
+        summary = workload_summary(tpl, today(), g.user) if overview else []
         task_periods = sorted({p for (p,) in db.session.query(Task.period).filter(Task.template_id == tpl.id).distinct()},
                               reverse=True)
         return render_template("workflow.html", division=d, templates=templates, tpl=tpl,
@@ -995,7 +1018,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def client_detail(client_id):
         c = db.session.get(Client, client_id) or abort(404)
-        allowed = visible_client_ids(g.user)
+        allowed = permitted_client_ids(g.user)
         if allowed is not None and c.id not in allowed:
             abort(403)
         templates = TaskTemplate.query.filter_by(active=True).join(Division).order_by(Division.sort_order, Division.name, TaskTemplate.name).all()
@@ -1007,7 +1030,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         subscribed = {s.service_id for s in c.subscriptions if s.active}
         in_services = {tpl.id for sv in catalogue for tpl in sv.templates}
         extras = [tp for tp in templates if tp.id not in in_services]
-        history = scope_tasks(Task.query.filter_by(client_id=c.id), g.user).order_by(
+        history = (scope_tasks(Task.query.filter_by(client_id=c.id), g.user) if g.user.is_trainee
+                   else Task.query.filter_by(client_id=c.id)).order_by(
             Task.period.desc(), Task.due_date).limit(200).all()
         return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
                                catalogue=catalogue, subscribed=subscribed, extras=extras,
