@@ -584,3 +584,28 @@ def test_payroll_setup_and_review_loop(app):
     with app.app_context():
         t = db.session.get(Task, tid)
         assert t.stage == "Complete" and t.status == "completed"
+
+
+def test_payroll_trainee_defaults_to_accounting_trainee(app):
+    from models import Client, ClientService, Service, User
+    with app.app_context():
+        acc, pay = Service.query.filter_by(name="Accounting").one(), Service.query.filter_by(name="Payroll").one()
+        acc_t = acc.templates[0].id
+        pay_t = {t.name: t.id for t in pay.templates}
+        aisha = User.query.filter_by(email="aisha.patel@example.com").first().id
+        lerato = User.query.filter_by(email="lerato.nkosi@example.com").first().id
+        cl = Client(name="Same Trainee Co", code="SAMET", year_end_month=2, deadline_day=15, active=True)
+        db.session.add(cl); db.session.commit()
+        cid, acc_id, pay_id = cl.id, acc.id, pay.id
+    m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    data = {"csrf_token": "tok", f"service_{acc_id}": "on", f"assignee_{acc_id}_{acc_t}": aisha,
+            f"service_{pay_id}": "on", "pay_salaries": "on", "salary_pay_day": "25",
+            "wages_frequency": "weekly", "wages_weekday": "4",
+            # wages go to a different trainee; everything else left unallocated
+            f"assignee_{pay_id}_{pay_t['Wages pay run']}": lerato}
+    m.post(f"/clients/{cid}/services", data=data)
+    with app.app_context():
+        alloc = {s.template.name: s.assignee_id for s in ClientService.query.filter_by(client_id=cid, active=True)}
+        assert alloc["Monthly accounting"] == aisha
+        assert alloc["Salaries pay run"] == aisha and alloc["EMP201 submission & payment"] == aisha
+        assert alloc["Wages pay run"] == lerato

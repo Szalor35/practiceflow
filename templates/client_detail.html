@@ -30,10 +30,18 @@
           {% if mine %}
           <div class="svc {{ 'on' if on }}" data-group="{{ sv.exclusive_group }}">
             <label class="svc-head">
-              <input type="checkbox" name="service_{{ sv.id }}" {{ 'checked' if on }} {{ 'disabled' if not can_edit }} data-group="{{ sv.exclusive_group }}">
+              <input type="checkbox" name="service_{{ sv.id }}" {{ 'checked' if on }} {{ 'disabled' if not can_edit }} data-group="{{ sv.exclusive_group }}" data-was-on="{{ 1 if on else 0 }}">
               <span><b>{{ sv.name }}</b><span class="cell-sub">{{ sv.description }}</span></span>
             </label>
             <div class="svc-jobs">
+              {% if can_edit and (sv.templates|selectattr('active')|list|length) > 1 %}
+              <div class="all-trainee">
+                <label class="inline small"><b>Trainee for all {{ sv.name|lower }} jobs</b>
+                  <select class="set-all" aria-label="Trainee for all {{ sv.name }} jobs"><option value="">— choose to apply to every job below —</option>{% for u in users %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select></label>
+                {% if sv.exclusive_group == 'payroll' and books_trainee %}<button type="button" class="btn sm use-books" data-user="{{ books_trainee.id }}">Same as accounting trainee ({{ books_trainee.display_name }})</button>
+                {% elif sv.exclusive_group == 'payroll' %}<span class="help">Unallocated payroll jobs take the accounting trainee when you save.</span>{% endif %}
+              </div>
+              {% endif %}
               {% if sv.templates|selectattr('frequency', 'in', ['salaries', 'wages'])|list %}
               <div class="pay-setup">
                 <div class="pay-row">
@@ -112,6 +120,30 @@ document.querySelectorAll('.wages-freq').forEach(sel => {
   const row = sel.closest('.pay-row');
   const upd = () => { row.querySelector('.wages-day').hidden = !sel.value; row.querySelector('.wages-anchor').hidden = sel.value !== 'biweekly'; };
   sel.addEventListener('change', upd); upd();
+});
+// "Trainee for all jobs" + "Same as accounting trainee"
+function setTrainees(svc, uid, onlyEmpty) {
+  svc.querySelectorAll('select[name^="assignee_"]').forEach(sel => { if (!onlyEmpty || !sel.value) sel.value = uid; });
+}
+document.querySelectorAll('#services-form .svc').forEach(svc => {
+  const all = svc.querySelector('.set-all');
+  if (all) all.addEventListener('change', () => { if (all.value) setTrainees(svc, all.value, false); });
+  const same = svc.querySelector('.use-books');
+  if (same) same.addEventListener('click', () => setTrainees(svc, same.dataset.user, false));
+});
+// The accounting trainee chosen on this page (may not be saved yet)
+function booksTrainee() {
+  const on = [...document.querySelectorAll('#services-form .svc-head input[data-group="books"]')].find(c => c.checked);
+  if (!on) return '';
+  const sel = on.closest('.svc').querySelector('select[name^="assignee_"]');
+  return sel ? sel.value : '';
+}
+// Ticking Payroll / EMP only pre-fills unallocated jobs with the accounting trainee
+document.querySelectorAll('#services-form .svc-head input[data-group="payroll"]').forEach(cb => {
+  cb.addEventListener('change', () => {
+    const uid = booksTrainee();
+    if (cb.checked && uid && cb.dataset.wasOn === '0') setTrainees(cb.closest('.svc'), uid, true);
+  });
 });
 // Services in the same group (e.g. Accounting vs VAT submissions only) are mutually exclusive.
 document.querySelectorAll('#services-form .svc-head input[type=checkbox]').forEach(cb => {
