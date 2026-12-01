@@ -30,6 +30,26 @@ or `| review` to a review stage. The last stage means the job is done. Only the 
 
 ---
 
+## Clients and services
+
+Only **managers, partners and admins** can add clients, edit client details or change a client's services. Trainees can only view the clients allocated to them.
+
+On each client's page, under **Services**, tick what the firm does for that client. Each service sets up its recurring jobs, and you choose a trainee, a manager and (for monthly work) how often for each job:
+
+| Service | Jobs |
+|---|---|
+| Accounting | Monthly accounting job (bookkeeping → reviews → client approval → VAT201 in VAT months) |
+| VAT submissions only | VAT201 job in the client's VAT months only, due the last business day of the following month |
+| Payroll | Payroll run, EMP201, EMP501 interim and annual |
+| EMP submissions only | EMP201 job every month (due the 7th) plus the EMP501 reconciliations |
+| Annual Financials | AFS pipeline |
+| Tax | Income tax return (ITR14/ITR12) and provisional tax (IRP6) |
+| Secretarial | CIPC annual return |
+
+*Accounting* and *VAT submissions only* can't both be ticked, and neither can *Payroll* and *EMP submissions only*.
+The standalone VAT jobs appear as a tab on the Accounting board. The standalone EMP201 jobs have their own board, opened from the Payroll month-end board.
+Under *Recurring tasks* you can add your own jobs to a service.
+
 ## The Accounting workflow
 
 Each client gets one **Monthly accounting** job per period. You set how often under the client's services: monthly, every 2 months, quarterly, six-monthly or annually.

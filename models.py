@@ -31,6 +31,7 @@ FREQUENCIES = [
     ("months", "Specific calendar months"),
     ("ye_offset", "Months after client's year-end"),
     ("anniversary", "Months after company registration anniversary"),
+    ("vat", "In the client's VAT months (due on the SARS eFiling deadline)"),
 ]
 
 BOARD_TYPES = [
@@ -247,6 +248,11 @@ class Client(db.Model):
         "ClientService", back_populates="client", cascade="all, delete-orphan"
     )
 
+    @property
+    def active_services(self):
+        return sorted((s.service for s in getattr(self, "subscriptions", []) if s.active and s.service.active),
+                      key=lambda sv: (sv.sort_order, sv.name))
+
 
 class TaskTemplate(db.Model):
     """A recurring piece of work, e.g. 'VAT201 return' or 'Monthly bank reconciliation'."""
@@ -295,6 +301,8 @@ class TaskTemplate(db.Model):
             return self.has_vat_stages and vat_due_in(client, month)
         if self.frequency == "months":
             return month in parse_int_list(self.months)
+        if self.frequency == "vat":
+            return vat_due_in(client, month)
         if self.frequency in ("ye_offset", "anniversary"):
             ye = client.year_end_month or 2 if self.frequency == "ye_offset" else client.anniversary_month
             if not ye:
@@ -306,6 +314,8 @@ class TaskTemplate(db.Model):
         return False
 
     def due_date_for(self, year: int, month: int, client: Client | None = None) -> date:
+        if self.frequency == "vat":
+            return vat_due_date(year, month)
         y, m = add_months(year, month, self.due_month_offset or 0)
         wanted = self.due_day or 1
         if self.use_client_deadline and client is not None and client.deadline_day:
@@ -326,6 +336,7 @@ class TaskTemplate(db.Model):
             "ye_offset": "Year-end + "
             + ", ".join(str(m) for m in parse_int_list(self.months))
             + " months",
+            "vat": "Client's VAT months",
             "anniversary": "Registration anniversary + "
             + ", ".join(str(m) for m in parse_int_list(self.months))
             + " months",
@@ -333,6 +344,10 @@ class TaskTemplate(db.Model):
         due = f"due day {self.due_day}"
         if self.due_month_offset:
             due += f" of month +{self.due_month_offset}"
+        if self.frequency == "vat":
+            due = "due last business day of the following month"
+        elif self.use_client_deadline:
+            due = "due on the client's 15th / 25th deadline"
         return f"{when} · {due}"
 
 
@@ -537,3 +552,41 @@ class ReminderLog(db.Model):
 
     user = db.relationship("User")
     task = db.relationship("Task")
+
+
+# --------------------------------------------------------------------------- services (what the firm does for a client)
+service_templates = db.Table(
+    "service_template",
+    db.Column("service_id", db.Integer, db.ForeignKey("service.id"), primary_key=True),
+    db.Column("template_id", db.Integer, db.ForeignKey("task_template.id"), primary_key=True),
+)
+
+
+class Service(db.Model):
+    """A service the firm sells, e.g. Accounting, Tax, VAT submissions only. Bundles recurring jobs."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), unique=True, nullable=False)
+    description = db.Column(db.String(500), default="")
+    # services sharing an exclusive_group can't both be on the same client (e.g. Accounting vs VAT only)
+    exclusive_group = db.Column(db.String(40), default="")
+    sort_order = db.Column(db.Integer, default=0)
+    active = db.Column(db.Boolean, default=True)
+
+    templates = db.relationship("TaskTemplate", secondary=service_templates, order_by="TaskTemplate.name",
+                                backref="services")
+
+
+class ClientSubscription(db.Model):
+    """A service a client is signed up for."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    client_id = db.Column(db.Integer, db.ForeignKey("client.id"), nullable=False, index=True)
+    service_id = db.Column(db.Integer, db.ForeignKey("service.id"), nullable=False)
+    active = db.Column(db.Boolean, default=True)
+    started_at = db.Column(db.DateTime, default=utcnow)
+
+    client = db.relationship("Client", backref=db.backref("subscriptions", cascade="all, delete-orphan"))
+    service = db.relationship("Service")
+
+    __table_args__ = (db.UniqueConstraint("client_id", "service_id"),)

@@ -5,7 +5,8 @@
 <div class="topbar">
   <div><h1>{{ division.name }}</h1>
     <div class="muted">{{ division.description }}{% if not overview %} · <b>showing your jobs</b>{% endif %}</div></div>
-  {% if g.user.is_manager %}<div class="actions"><a class="btn" href="{{ url_for('templates_list') }}">Edit stages</a></div>{% endif %}
+  <div class="actions">{% if not division.is_pipeline %}<a class="btn" href="{{ url_for('board', division=division.id, all=1) }}">{{ division.name }} month-end board →</a>{% endif %}
+    {% if g.user.is_manager %}<a class="btn" href="{{ url_for('templates_list') }}">Edit stages</a>{% endif %}</div>
 </div>
 
 {% if not tpl %}

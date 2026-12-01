@@ -56,7 +56,7 @@ def generate_tasks_for_period(period: str, run_by: User | None = None, service_i
         tpl, client = svc.template, svc.client
         if not tpl.applies_to(year, month, client, svc.frequency):
             continue
-        vat = tpl.has_vat_stages and vat_due_in(client, month)
+        vat = (tpl.has_vat_stages or tpl.frequency == "vat") and vat_due_in(client, month)
         task = Task(
             title=tpl.name,
             period=period,
@@ -338,7 +338,7 @@ def pipeline_columns(template: TaskTemplate, tasks):
 def pipeline_summary(today: date, user: User | None = None):
     """Open annual jobs per pipeline division and template, counted by stage (for the dashboard)."""
     out = []
-    for d in Division.query.filter_by(active=True, board_type="pipeline").order_by(Division.sort_order, Division.name):
+    for d in Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name):
         rows = []
         for tpl in TaskTemplate.query.filter_by(division_id=d.id, active=True).order_by(TaskTemplate.name):
             defs = tpl.stage_defs

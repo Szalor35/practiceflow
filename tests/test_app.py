@@ -317,10 +317,12 @@ def test_allocation_appears_and_reallocation_moves_jobs(app):
                     deadline_day=25, active=True)
         db.session.add(cl); db.session.commit()
         sec_id, cl_id, tpl_id, newbie_id, trainee_id = tpl.division_id, cl.id, tpl.id, newbie.id, trainee.id
+        svc_id = tpl.services[0].id  # the Secretarial service
     n = app.test_client(); login(n, "new.trainee@example.com")
     assert "Secretarial</a>" not in n.get("/").get_data(as_text=True)       # nothing allocated yet
     m = app.test_client(); login(m, "thandi.mokoena@example.com")
-    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"svc_{tpl_id}": "on", f"assignee_{tpl_id}": newbie_id})
+    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"service_{svc_id}": "on",
+                                                f"assignee_{svc_id}_{tpl_id}": newbie_id})
     dash = n.get("/").get_data(as_text=True)
     assert "Secretarial</a>" in dash and "Alloc Test Co" in n.get("/clients").get_data(as_text=True)
     with app.app_context():
@@ -329,7 +331,67 @@ def test_allocation_appears_and_reallocation_moves_jobs(app):
         job_id = job.id
     assert n.get(f"/tasks/{job_id}").status_code == 200
     # re-allocate to another trainee: the open job follows, and the first trainee loses access
-    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"svc_{tpl_id}": "on", f"assignee_{tpl_id}": trainee_id})
+    m.post(f"/clients/{cl_id}/services", data={"csrf_token": "tok", f"service_{svc_id}": "on",
+                                                f"assignee_{svc_id}_{tpl_id}": trainee_id})
     with app.app_context():
         assert db.session.get(Task, job_id).assignee_id == trainee_id
     assert n.get(f"/tasks/{job_id}").status_code == 403
+
+
+def test_only_managers_and_partners_amend_clients(app):
+    from models import Client
+    with app.app_context():
+        cid = Client.query.first().id
+    t = app.test_client(); login(t, "aisha.patel@example.com")
+    assert t.get(f"/clients/{cid}/edit").status_code == 403
+    assert t.post(f"/clients/{cid}/edit", data={"csrf_token": "tok", "name": "Hacked"}).status_code == 403
+    assert t.post(f"/clients/{cid}/services", data={"csrf_token": "tok"}).status_code == 403
+    assert t.get("/clients/new").status_code == 403
+    for email in ("thandi.mokoena@example.com", "riaan.venter@example.com"):   # manager, partner
+        c = app.test_client(); login(c, email)
+        assert c.get(f"/clients/{cid}/edit").status_code == 200
+
+
+def test_services_and_standalone_vat_emp(app):
+    from models import Client, ClientService, Service, User
+    from services import generate_tasks_for_period
+    with app.app_context():
+        names = {s.name for s in Service.query}
+        assert {"Accounting", "VAT submissions only", "Payroll", "EMP submissions only",
+                "Annual Financials", "Tax", "Secretarial"} <= names
+        vat_only = Service.query.filter_by(name="VAT submissions only").one()
+        emp_only = Service.query.filter_by(name="EMP submissions only").one()
+        acc = Service.query.filter_by(name="Accounting").one()
+        trainee = User.query.filter_by(email="pieter.van.wyk@example.com").first()
+        cl = Client(name="Standalone Co", code="STAND", year_end_month=2, vat_category="A", deadline_day=25, active=True)
+        db.session.add(cl); db.session.commit()
+        ids = dict(cid=cl.id, vat=vat_only.id, emp=emp_only.id, acc=acc.id, tr=trainee.id,
+                   vat_tpl=vat_only.templates[0].id,
+                   emp_tpl=[t.id for t in emp_only.templates if "EMP201" in t.name][0])
+    m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    # Accounting + VAT only together is refused
+    m.post(f"/clients/{ids['cid']}/services", data={"csrf_token": "tok", f"service_{ids['acc']}": "on",
+                                                     f"service_{ids['vat']}": "on"})
+    with app.app_context():
+        assert ClientService.query.filter_by(client_id=ids["cid"]).count() == 0
+    m.post(f"/clients/{ids['cid']}/services", data={
+        "csrf_token": "tok", f"service_{ids['vat']}": "on", f"service_{ids['emp']}": "on",
+        f"assignee_{ids['vat']}_{ids['vat_tpl']}": ids["tr"], f"assignee_{ids['emp']}_{ids['emp_tpl']}": ids["tr"]})
+    with app.app_context():
+        cl = db.session.get(Client, ids["cid"])
+        assert {s.name for s in cl.active_services} == {"VAT submissions only", "EMP submissions only"}
+        svc_ids = [s.id for s in cl.services if s.active]
+        assert len(svc_ids) == 4  # VAT201 only + EMP201 only + EMP501 interim + EMP501 annual
+    with app.app_context():
+        made = {p: generate_tasks_for_period(p, service_ids=svc_ids) for p in ("2027-03", "2027-04")}
+        mar = {t.title: t for t in Task.query.filter_by(client_id=ids["cid"], period="2027-03")}
+        apr = {t.title: t for t in Task.query.filter_by(client_id=ids["cid"], period="2027-04")}
+        # Category A: VAT periods end in odd months -> March yes, April no
+        assert "VAT201 submission (VAT only)" in mar and "VAT201 submission (VAT only)" not in apr
+        v = mar["VAT201 submission (VAT only)"]
+        assert v.vat_due and v.due_date.isoformat() == "2027-04-30" and v.stage_defs[0]["kind"] == "client"
+        e = apr["EMP201 submission (EMP only)"]
+        assert e.due_date.isoformat() == "2027-05-07" and e.assignee_id == ids["tr"]
+        assert "Monthly accounting" not in mar and "Payroll run" not in mar
+    page = m.get(f"/clients/{ids['cid']}").get_data(as_text=True)
+    assert "VAT submissions only" in page and "Save services" in page

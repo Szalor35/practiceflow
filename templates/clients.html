@@ -9,17 +9,18 @@
   <button class="btn">Search</button>
 </form>
 <div class="card flush"><div class="table-wrap"><table>
-  <thead><tr><th>Client</th><th>Code</th><th>Deadline</th><th class="hide-sm">Year-end</th><th class="hide-sm">Tax no.</th><th class="hide-sm">VAT</th><th class="hide-sm">Partner</th><th class="right">Open tasks</th><th class="right">Overdue</th></tr></thead>
+  <thead><tr><th>Client</th><th>Code</th><th class="hide-sm">Services</th><th>Deadline</th><th class="hide-sm">Year-end</th><th class="hide-sm">Tax no.</th><th class="hide-sm">VAT</th><th class="hide-sm">Partner</th><th class="right">Open tasks</th><th class="right">Overdue</th></tr></thead>
   <tbody>
   {% for c in clients %}
     <tr><td><a class="cell-title" href="{{ url_for('client_detail', client_id=c.id) }}">{{ c.name }}</a>{% if not c.active %} <span class="tag">Inactive</span>{% endif %}<div class="cell-sub">{{ c.entity_type }}</div></td>
       <td class="num">{{ c.code or '' }}</td>
+      <td class="hide-sm"><div class="svc-badges" style="margin:0">{% for sv in c.active_services %}<span class="tag">{{ sv.name }}</span>{% else %}<span class="badge overdue">None</span>{% endfor %}</div></td>
       <td>{% if c.deadline_day %}{{ c.deadline_day }}th{% else %}<span class="badge overdue">Set</span>{% endif %}</td>
       <td class="hide-sm">{{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][c.year_end_month or 2] }}</td>
       <td class="hide-sm num">{{ c.tax_number }}</td><td class="hide-sm">{{ ('Cat ' ~ c.vat_category) if c.vat_category else '–' }}</td>
       <td class="hide-sm">{{ c.partner.display_name if c.partner else '' }}</td>
       <td class="right num">{{ open_counts.get(c.id, 0) }}</td>
       <td class="right num">{% if overdue_counts.get(c.id) %}<span class="badge overdue">⚠ {{ overdue_counts[c.id] }}</span>{% else %}0{% endif %}</td></tr>
-  {% else %}<tr><td colspan="9" class="empty">No clients yet.{% if g.user.is_manager %} <a href="{{ url_for('client_new') }}">Add your first client</a>.{% endif %}</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="10" class="empty">No clients yet.{% if g.user.is_manager %} <a href="{{ url_for('client_new') }}">Add your first client</a>.{% endif %}</td></tr>{% endfor %}
   </tbody></table></div></div>
 {% endblock %}

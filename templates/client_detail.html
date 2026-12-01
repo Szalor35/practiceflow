@@ -4,7 +4,8 @@
 {% block content %}
 <div class="topbar">
   <div><div class="small"><a href="{{ url_for('clients') }}">← Clients</a></div><h1>{{ client.name }}</h1>
-    <div class="muted">{{ client.code or '' }} · {{ client.entity_type }}{% if client.deadline_day %} · {{ client.deadline_day }}th deadline{% endif %} · Year-end {{ ['','January','February','March','April','May','June','July','August','September','October','November','December'][client.year_end_month or 2] }}{% if not client.active %} · <b>Inactive</b>{% endif %}</div></div>
+    <div class="muted">{{ client.code or '' }} · {{ client.entity_type }}{% if client.deadline_day %} · {{ client.deadline_day }}th deadline{% endif %} · Year-end {{ ['','January','February','March','April','May','June','July','August','September','October','November','December'][client.year_end_month or 2] }}{% if not client.active %} · <b>Inactive</b>{% endif %}</div>
+    <div class="svc-badges">{% for sv in client.active_services %}<span class="tag">{{ sv.name }}</span>{% else %}<span class="small muted">No services yet</span>{% endfor %}</div></div>
   <div class="actions">
     <a class="btn" href="{{ url_for('task_new', client=client.id) }}">+ One-off task</a>
     {% if g.user.is_manager %}<a class="btn" href="{{ url_for('client_edit', client_id=client.id) }}">Edit details</a>{% endif %}
@@ -12,25 +13,53 @@
 </div>
 <div class="grid g-main">
   <div class="stack">
+    {% set can_edit = g.user.is_manager %}
+    {% macro people_selects(prefix, tpl, s) -%}
+      <td>{% if tpl.frequency == 'monthly' %}<select name="freq_{{ prefix }}" aria-label="How often" {{ 'disabled' if not can_edit }}>{% for k, l, _ in SERVICE_FREQUENCIES %}<option value="{{ k }}" {{ 'selected' if s and s.frequency == k }}>{{ l }}</option>{% endfor %}</select>{% else %}<span class="small muted">{{ tpl.schedule_text.split(' · ')[0] }}</span>{% endif %}</td>
+      <td><select name="assignee_{{ prefix }}" aria-label="Trainee" {{ 'disabled' if not can_edit }}><option value="">Unallocated</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
+      <td>{% if tpl.requires_review %}<select name="reviewer_{{ prefix }}" aria-label="Manager" {{ 'disabled' if not can_edit }}><option value="">—</option>{% for u in users if u.is_manager %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td>
+    {%- endmacro %}
     <section class="card flush">
-      <div class="card-head" style="padding:16px 18px 0"><h2>Recurring services</h2><span class="small muted">Tick what you do for this client and who does it</span></div>
-      <form method="post" action="{{ url_for('client_services', client_id=client.id) }}">
+      <div class="card-head" style="padding:16px 18px 0"><h2>Services</h2>
+        <span class="small muted">{{ 'Tick the services you provide, then allocate each job' if can_edit else 'Only managers and partners can change services' }}</span></div>
+      <form method="post" action="{{ url_for('client_services', client_id=client.id) }}" id="services-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <div class="table-wrap"><table>
-          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>How often</th><th>Trainee (preparer)</th><th>Reviewer / manager</th></tr></thead>
-          <tbody>
-          {% set ns = namespace(div=None) %}
-          {% for tpl in templates %}
-            {% if ns.div != tpl.division_id %}{% set ns.div = tpl.division_id %}<tr><td colspan="5" style="background:var(--surface-2)"><h3 style="margin:0">{{ tpl.division.name }}</h3></td></tr>{% endif %}
-            {% set s = services.get(tpl.id) %}{% set on = s and s.active %}
-            <tr><td><input type="checkbox" name="svc_{{ tpl.id }}" id="svc_{{ tpl.id }}" {{ 'checked' if on }} {{ 'disabled' if not g.user.is_manager }}></td>
-              <td><label for="svc_{{ tpl.id }}" class="cell-title">{{ tpl.name }}</label><div class="cell-sub">{{ tpl.schedule_text }}</div></td>
-              <td>{% if tpl.frequency == 'monthly' %}<select name="freq_{{ tpl.id }}" aria-label="How often" {{ 'disabled' if not g.user.is_manager }}>{% for k, l, _ in SERVICE_FREQUENCIES %}<option value="{{ k }}" {{ 'selected' if s and s.frequency == k }}>{{ l }}</option>{% endfor %}</select>{% else %}<span class="small muted">{{ tpl.schedule_text.split(' · ')[0] }}</span>{% endif %}</td>
-              <td><select name="assignee_{{ tpl.id }}" aria-label="Preparer" {{ 'disabled' if not g.user.is_manager }}><option value="">Unassigned</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
-              <td>{% if tpl.requires_review %}<select name="reviewer_{{ tpl.id }}" aria-label="Reviewer" {{ 'disabled' if not g.user.is_manager }}><option value="">—</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td></tr>
-          {% else %}<tr><td colspan="5" class="empty">No recurring tasks defined yet.</td></tr>{% endfor %}
-          </tbody></table></div>
-        {% if g.user.is_manager %}<div style="padding:12px 18px"><button class="btn primary">Save services</button> <span class="help">New services get this month's task immediately (if one falls due).</span></div>{% endif %}
+        {% for sv in catalogue %}
+          {% set on = sv.id in subscribed %}
+          {% set mine = not g.user.is_trainee or (sv.templates|selectattr('id', 'in', templates|map(attribute='id')|list)|list) %}
+          {% if mine %}
+          <div class="svc {{ 'on' if on }}" data-group="{{ sv.exclusive_group }}">
+            <label class="svc-head">
+              <input type="checkbox" name="service_{{ sv.id }}" {{ 'checked' if on }} {{ 'disabled' if not can_edit }} data-group="{{ sv.exclusive_group }}">
+              <span><b>{{ sv.name }}</b><span class="cell-sub">{{ sv.description }}</span></span>
+            </label>
+            <div class="svc-jobs">
+              <div class="table-wrap"><table>
+                <thead><tr><th>Job</th><th>How often</th><th>Trainee</th><th>Manager</th></tr></thead>
+                <tbody>
+                {% for tpl in sv.templates if tpl.active and (not g.user.is_trainee or tpl in templates) %}
+                  {% set s = services.get(tpl.id) %}
+                  <tr><td><span class="cell-title">{{ tpl.name }}</span><div class="cell-sub">{{ tpl.division.name }} · {{ tpl.schedule_text }}</div></td>
+                    {{ people_selects(sv.id ~ '_' ~ tpl.id, tpl, s) }}</tr>
+                {% endfor %}
+                </tbody>
+              </table></div>
+            </div>
+          </div>
+          {% endif %}
+        {% endfor %}
+        {% if extras %}
+        <div class="svc on">
+          <div class="svc-head"><span><b>Other recurring jobs</b><span class="cell-sub">Jobs not part of a service</span></span></div>
+          <div class="svc-jobs"><div class="table-wrap"><table>
+            <thead><tr><th>Job</th><th>How often</th><th>Trainee</th><th>Manager</th></tr></thead>
+            <tbody>{% for tpl in extras %}{% set s = services.get(tpl.id) %}
+              <tr><td><label class="check"><input type="checkbox" name="extra_{{ tpl.id }}" {{ 'checked' if s and s.active }} {{ 'disabled' if not can_edit }}> <span class="cell-title">{{ tpl.name }}</span></label><div class="cell-sub">{{ tpl.division.name }} · {{ tpl.schedule_text }}</div></td>
+                {{ people_selects('x_' ~ tpl.id, tpl, s) }}</tr>{% endfor %}</tbody>
+          </table></div></div>
+        </div>
+        {% endif %}
+        {% if can_edit %}<div style="padding:12px 18px"><button class="btn primary">Save services</button> <span class="help">New jobs for this month are created straight away. Changing the trainee moves their open jobs too.</span></div>{% endif %}
       </form>
     </section>
 
@@ -61,3 +90,17 @@
   </div>
 </div>
 {% endblock %}
+
+{% block scripts %}<script>
+// Services in the same group (e.g. Accounting vs VAT submissions only) are mutually exclusive.
+document.querySelectorAll('#services-form .svc-head input[type=checkbox]').forEach(cb => {
+  cb.addEventListener('change', () => {
+    const box = cb.closest('.svc'); box.classList.toggle('on', cb.checked);
+    if (cb.checked && cb.dataset.group) {
+      document.querySelectorAll(`#services-form .svc-head input[data-group="${cb.dataset.group}"]`).forEach(o => {
+        if (o !== cb && o.checked) { o.checked = false; o.closest('.svc').classList.remove('on'); }
+      });
+    }
+  });
+});
+</script>{% endblock %}

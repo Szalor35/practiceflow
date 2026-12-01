@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 
 from models import (
     Client,
+    ClientSubscription,
+    Service,
     ClientService,
     Division,
     Task,
@@ -71,6 +73,22 @@ TEMPLATES = [
      "  - Payment / refund confirmed on the SARS statement of account\n"
      "  - Client informed\n"
      "Complete"),
+    # ---- Accounting: standalone VAT submissions (client's own books; only in the client's VAT months)
+    ("VAT201 submission (VAT only)", "Accounting", "vat", "", 25, 1, True, "",
+     "VAT info requested | client\n"
+     "Info received\n"
+     "VAT201 prepared\n"
+     "  - Input and output VAT reconciled to the client's records\n"
+     "  - Supporting invoices checked for large / unusual items\n"
+     "Manager review | review\n"
+     "Client approval | client\n"
+     "VAT201 submitted\n"
+     "  - VAT201 submitted on eFiling\n"
+     "  - Submission confirmation saved to the client file\n"
+     "Payment / refund followed up\n"
+     "  - Payment / refund confirmed on the SARS statement of account\n"
+     "  - Client informed\n"
+     "Complete"),
     # ---- Payroll (monthly)
     ("Payroll run", "Payroll", "monthly", "", 25, 0, True,
      "Changes & leave captured\nPayroll reviewed\nPayslips issued\nEFT file / payments released", ""),
@@ -80,6 +98,20 @@ TEMPLATES = [
      "IRP5/IT3(a) reconciled\nSubmitted via e@syFile\nDifferences resolved", ""),
     ("EMP501 annual reconciliation", "Payroll", "months", "2", 31, 3, True,
      "IRP5/IT3(a) certificates generated\nSubmitted via e@syFile\nCertificates issued to employees", ""),
+    # ---- Payroll: standalone EMP201 submissions (client runs their own payroll)
+    ("EMP201 submission (EMP only)", "Payroll", "monthly", "", 7, 1, True, "",
+     "Payroll info requested | client\n"
+     "Info received\n"
+     "EMP201 prepared\n"
+     "  - Totals agreed to the client's payroll report\n"
+     "  - PAYE, UIF and SDL checked\n"
+     "Manager review | review\n"
+     "EMP201 submitted\n"
+     "  - EMP201 submitted on eFiling\n"
+     "  - PRN and amount sent to the client\n"
+     "Payment confirmed\n"
+     "  - Payment confirmed on the SARS statement of account\n"
+     "Complete"),
     # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
     ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
      "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
@@ -96,6 +128,57 @@ TEMPLATES = [
      "Client notified\nDetails confirmed by client | client\nBeneficial ownership filed\nAnnual return filed & paid\n"
      "Proof sent to client"),
 ]
+
+
+# name, description, exclusive group, recurring jobs included
+SERVICES = [
+    ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "books",
+     ["Monthly accounting"]),
+    ("VAT submissions only", "Client keeps their own books – we prepare and submit VAT201 in their VAT months", "books",
+     ["VAT201 submission (VAT only)"]),
+    ("Payroll", "Monthly payroll run, EMP201 and EMP501 reconciliations", "payroll",
+     ["Payroll run", "EMP201 submission & payment", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
+    ("EMP submissions only", "Client runs their own payroll – we submit EMP201 monthly and the EMP501 reconciliations",
+     "payroll", ["EMP201 submission (EMP only)", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
+    ("Annual Financials", "Annual financial statements", "", ["Annual financial statements"]),
+    ("Tax", "Income tax returns and provisional tax", "", ["Income tax return (ITR14 / ITR12)", "Provisional tax (IRP6)"]),
+    ("Secretarial", "CIPC annual returns and beneficial ownership", "", ["CIPC annual return"]),
+]
+
+
+def seed_services():
+    """Create the services catalogue (idempotent) and link each service to its recurring jobs."""
+    for i, (name, desc, group, jobs) in enumerate(SERVICES):
+        sv = Service.query.filter_by(name=name).first()
+        if not sv:
+            sv = Service(name=name, description=desc, exclusive_group=group, sort_order=i)
+            db.session.add(sv)
+        for job in jobs:
+            tpl = TaskTemplate.query.filter_by(name=job).first()
+            if tpl and tpl not in sv.templates:
+                sv.templates.append(tpl)
+    db.session.commit()
+
+
+def backfill_subscriptions():
+    """For databases created before services existed: sign clients up for the services they already get."""
+    for client in Client.query.all():
+        have = {cs.template_id for cs in client.services if cs.active}
+        taken_groups = set()
+        for sv in Service.query.order_by(Service.sort_order).all():
+            ids = {t.id for t in sv.templates}
+            if not ids or not ids & have:
+                continue
+            # only claim the service if its main job is allocated (shared EMP501 jobs alone don't count)
+            if not (ids - {t.id for t in sv.templates if len(t.services) > 1}) & have:
+                continue
+            if sv.exclusive_group and sv.exclusive_group in taken_groups:
+                continue
+            if not ClientSubscription.query.filter_by(client_id=client.id, service_id=sv.id).first():
+                db.session.add(ClientSubscription(client_id=client.id, service_id=sv.id, active=True))
+            if sv.exclusive_group:
+                taken_groups.add(sv.exclusive_group)
+    db.session.commit()
 
 
 def seed_defaults():
@@ -116,6 +199,7 @@ def seed_defaults():
                                     use_client_deadline=(name == "Monthly accounting"),
                                     show_on_board=TaskTemplate.default_show_on_board(freq, months)))
     db.session.commit()
+    seed_services()
 
 
 def seed_demo(today):
@@ -181,16 +265,25 @@ def seed_demo(today):
                    vat_category=["B", "A", "C", "B", "", "A", "B", "E"][i % 8])
         db.session.add(c)
         db.session.flush()
-        for tpl in templates:
-            if tpl.division.name == "Payroll" and i % 3 == 2:
-                continue
-            team = by_div[tpl.division.name]
-            freq = "monthly"
-            if tpl.name == "Monthly accounting":
-                freq = ["monthly", "monthly", "monthly", "bimonthly", "quarterly", "monthly", "annual"][i % 7]
-            db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
-                                         assignee_id=rnd.choice(team["staff"]).id,
-                                         reviewer_id=team["manager"].id if team["manager"] else None))
+        books = "VAT submissions only" if i in (3, 11) else "Accounting"
+        payroll = None if i % 3 == 2 else ("EMP submissions only" if i in (4, 10) else "Payroll")
+        if books == "VAT submissions only" and not c.vat_category:
+            c.vat_category = "B"
+        wanted = [books, payroll, "Annual Financials", "Tax", "Secretarial"]
+        added = set()
+        for sv in Service.query.filter(Service.name.in_([w for w in wanted if w])).all():
+            db.session.add(ClientSubscription(client_id=c.id, service_id=sv.id))
+            for tpl in sv.templates:
+                if tpl.id in added:
+                    continue
+                added.add(tpl.id)
+                team = by_div[tpl.division.name]
+                freq = "monthly"
+                if tpl.name == "Monthly accounting":
+                    freq = ["monthly", "monthly", "monthly", "bimonthly", "quarterly", "monthly", "annual"][i % 7]
+                db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
+                                             assignee_id=rnd.choice(team["staff"]).id,
+                                             reviewer_id=team["manager"].id if team["manager"] else None))
         clients.append(c)
     db.session.commit()
 

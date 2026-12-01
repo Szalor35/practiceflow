@@ -42,6 +42,8 @@ from models import (
     SERVICE_FREQUENCIES,
     VAT_CATEGORIES,
     ReminderLog,
+    Service,
+    ClientSubscription,
     Client,
     ClientService,
     Division,
@@ -85,6 +87,17 @@ load_dotenv()
 
 def _csv_env(name):
     return [x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()]
+
+
+def _ensure_services():
+    """Databases created before services existed get the catalogue, the new standalone jobs and
+    subscriptions derived from what each client already receives."""
+    from models import Service
+    from seed import backfill_subscriptions, seed_defaults
+
+    if Service.query.count() == 0 and TaskTemplate.query.count() > 0:
+        seed_defaults()  # adds missing jobs (VAT only / EMP only) and the services catalogue
+        backfill_subscriptions()
 
 
 def _migrate(app):
@@ -164,6 +177,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     with app.app_context():
         db.create_all()
         _migrate(app)
+        _ensure_services()
 
     # ------------------------------------------------------------------ helpers
     def today() -> date:
@@ -634,14 +648,16 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def workflow(division_id):
         d = db.session.get(Division, division_id) or abort(404)
-        if not d.is_pipeline:
-            return redirect(url_for("board", division=d.id, all=1, period=request.args.get("period") or None))
-        ensure_period_generated(current_period())
         templates = [tp for tp in TaskTemplate.query.filter_by(division_id=d.id, active=True).order_by(TaskTemplate.name)
                      if tp.stage_defs]
+        if not d.is_pipeline and (not templates or not request.args.get("t")):
+            return redirect(url_for("board", division=d.id, all=1, period=request.args.get("period") or None))
+        ensure_period_generated(current_period())
         if not templates:
             return render_template("workflow.html", division=d, templates=[], tpl=None, columns=[], args=request.args,
                                    users=[], counts={}, summary=[], periods=[], period="", overview=False)
+        # the main job first (e.g. Monthly accounting before VAT only)
+        templates.sort(key=lambda tp: (len(tp.services) > 0 and "only" in tp.name.lower(), tp.name))
         tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
         show = request.args.get("show", "open")
         period = request.args.get("period", "")
@@ -827,7 +843,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             columns.setdefault(key, (t.division.sort_order, t.division.name, t.title))
         cols = sorted(columns.items(), key=lambda kv: kv[1])
         clients_ = sorted({t.client for t in tasks_}, key=lambda c: c.name)
-        return render_template("board.html", period=period, periods=available_periods(today()),
+        staged = []
+        if division_id:
+            staged = [tp for tp in TaskTemplate.query.filter_by(division_id=division_id, active=True)
+                      .order_by(TaskTemplate.name) if tp.stage_defs]
+        return render_template("board.html", period=period, periods=available_periods(today()), staged=staged,
                                divisions=divisions, division_id=division_id, cols=cols, clients=clients_, cells=cells,
                                show_all=show_all, hidden=hidden)
 
@@ -953,37 +973,72 @@ def create_app(test_config: dict | None = None) -> Flask:
         if g.user.is_trainee:  # only the services allocated to them
             templates = [tp for tp in templates if services.get(tp.id) and services[tp.id].active
                          and g.user.id in (services[tp.id].assignee_id, services[tp.id].reviewer_id)]
+        catalogue = Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name).all()
+        subscribed = {s.service_id for s in c.subscriptions if s.active}
+        in_services = {tpl.id for sv in catalogue for tpl in sv.templates}
+        extras = [tp for tp in templates if tp.id not in in_services]
         history = scope_tasks(Task.query.filter_by(client_id=c.id), g.user).order_by(
             Task.period.desc(), Task.due_date).limit(200).all()
         return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
+                               catalogue=catalogue, subscribed=subscribed, extras=extras,
                                users=User.query.filter_by(active=True).order_by(User.name).all())
 
     @app.route("/clients/<int:client_id>/services", methods=["POST"])
     @manager_required
     def client_services(client_id):
+        """Sign a client up for services and allocate each recurring job (managers and partners only)."""
         c = db.session.get(Client, client_id) or abort(404)
         f = request.form
+        services = Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name).all()
+        chosen = [sv for sv in services if f.get(f"service_{sv.id}") == "on"]
+        groups = {}
+        for sv in chosen:
+            if sv.exclusive_group and sv.exclusive_group in groups:
+                flash(f"“{sv.name}” and “{groups[sv.exclusive_group]}” can't both be selected – choose one.", "error")
+                return redirect(url_for("client_detail", client_id=c.id))
+            groups[sv.exclusive_group] = sv.name
+
+        # subscriptions
+        subs = {s.service_id: s for s in c.subscriptions}
+        for sv in services:
+            on = sv in chosen
+            if on and sv.id not in subs:
+                db.session.add(ClientSubscription(client_id=c.id, service_id=sv.id, active=True))
+            elif sv.id in subs:
+                subs[sv.id].active = on
+
+        # the jobs to run: every job of a chosen service (form fields are per service + job),
+        # plus any extra recurring jobs ticked individually
+        wanted = {}  # template_id -> (assignee, reviewer, frequency)
+        for sv in chosen:
+            for tpl in sv.templates:
+                if tpl.active and tpl.id not in wanted:
+                    key = f"{sv.id}_{tpl.id}"
+                    wanted[tpl.id] = (int_or_none(f.get(f"assignee_{key}")), int_or_none(f.get(f"reviewer_{key}")),
+                                      f.get(f"freq_{key}"))
+        in_services = {tpl.id for sv in services for tpl in sv.templates}
+        for tpl in TaskTemplate.query.filter_by(active=True).all():
+            if tpl.id not in in_services and f.get(f"extra_{tpl.id}") == "on":
+                wanted[tpl.id] = (int_or_none(f.get(f"assignee_x_{tpl.id}")), int_or_none(f.get(f"reviewer_x_{tpl.id}")),
+                                  f.get(f"freq_x_{tpl.id}"))
+
         existing = {s.template_id: s for s in c.services}
         touched, moved_jobs = [], 0
-        for tpl in TaskTemplate.query.filter_by(active=True).all():
-            on = f.get(f"svc_{tpl.id}") == "on"
-            assignee = int_or_none(f.get(f"assignee_{tpl.id}"))
-            reviewer = int_or_none(f.get(f"reviewer_{tpl.id}"))
-            s = existing.get(tpl.id)
-            if on:
-                if s is None:
-                    s = ClientService(client_id=c.id, template_id=tpl.id)
-                    db.session.add(s)
-                s.active = True
-                if s.id and (s.assignee_id != assignee or s.reviewer_id != reviewer):
-                    moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
-                s.assignee_id = assignee
-                s.reviewer_id = reviewer
-                freq = f.get(f"freq_{tpl.id}")
-                s.frequency = freq if freq in {k for k, _, _ in SERVICE_FREQUENCIES} else "monthly"
-                db.session.flush()
-                touched.append(s.id)
-            elif s is not None:
+        freqs = {k for k, _, _ in SERVICE_FREQUENCIES}
+        for tpl_id, (assignee, reviewer, freq) in wanted.items():
+            s = existing.get(tpl_id)
+            if s is None:
+                s = ClientService(client_id=c.id, template_id=tpl_id)
+                db.session.add(s)
+            elif s.active and (s.assignee_id != assignee or s.reviewer_id != reviewer):
+                moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
+            s.active = True
+            s.assignee_id, s.reviewer_id = assignee, reviewer
+            s.frequency = freq if freq in freqs else "monthly"
+            db.session.flush()
+            touched.append(s.id)
+        for tpl_id, s in existing.items():
+            if tpl_id not in wanted:
                 s.active = False
         db.session.commit()
         created = generate_tasks_for_period(current_period(), g.user, service_ids=touched) if touched else 0
@@ -1002,6 +1057,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     def template_form(t, is_new):
         return render_template("template_form.html", tpl=t, is_new=is_new, frequencies=FREQUENCIES,
+                               all_services=Service.query.order_by(Service.sort_order, Service.name).all(),
                                divisions=Division.query.order_by(Division.sort_order, Division.name).all())
 
     def save_template_from_form(t: TaskTemplate):
@@ -1018,6 +1074,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         t.active = f.get("active") == "on"
         t.show_on_board = f.get("show_on_board") == "on"
         t.use_client_deadline = f.get("use_client_deadline") == "on"
+        chosen = {int(x) for x in f.getlist("service_ids") if x.isdigit()}
+        t.services = Service.query.filter(Service.id.in_(chosen)).all() if chosen else []
         t.stages = "\n".join(l.strip() for l in f.get("stages", "").splitlines() if l.strip())
 
     @app.route("/templates/new", methods=["GET", "POST"])
