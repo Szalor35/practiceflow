@@ -78,6 +78,7 @@ from services import (
     can_view_task,
     scope_tasks,
     VIEW_SCOPES,
+    valid_scope,
     headed_division_ids,
     view_scope,
     visible_client_ids,
@@ -285,7 +286,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             u = db.session.get(User, uid)
             if u and u.active:
                 g.user = u
-                u.view_scope = session.get("view_scope") if session.get("view_scope") in VIEW_SCOPES else None
+                u.view_scope = session.get("view_scope") if valid_scope(session.get("view_scope")) else None
             else:
                 session.clear()
         if "csrf" not in session:
@@ -339,9 +340,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not u or u.is_trainee:
             return []
         out = [("mine", "My clients")]
-        heads = Division.query.filter(Division.id.in_(headed_division_ids(u) or {-1})).order_by(Division.name).all()
-        if heads:
-            out.append(("dept", (" & ".join(d.name for d in heads)) + " department"))
+        own = headed_division_ids(u)
+        divs = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
+        divs.sort(key=lambda d: (d.id not in own, d.sort_order, d.name))  # own / headed department first
+        out += [(f"dept:{d.id}", f"{d.name} department") for d in divs]
         out.append(("all", "Whole firm"))
         return out
 
@@ -349,7 +351,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def set_view():
         v = request.form.get("view")
-        if v in VIEW_SCOPES and not g.user.is_trainee:
+        if valid_scope(v) and not g.user.is_trainee:
             session["view_scope"] = v
         return redirect(safe_next(request.form.get("next")))
 

@@ -465,7 +465,8 @@ def test_partner_view_switch(app):
     assert mine and all(r.split(",")[2] in names or "Lindiwe" in r for r in mine)
     html = c.get("/").get_data(as_text=True)
     assert "Showing" in html and "Accounting department" in html and "Whole firm" in html
-    c.post("/view", data={"csrf_token": "tok", "view": "dept", "next": "/"})
+    assert html.index("Accounting department") < html.index("Payroll department")   # own department first
+    c.post("/view", data={"csrf_token": "tok", "view": f"dept:{acc_div}", "next": "/"})
     dept = rows()
     assert dept and all(r.split(",")[5] == "Accounting" for r in dept) and len(dept) != len(mine)
     c.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})
@@ -475,3 +476,20 @@ def test_partner_view_switch(app):
     before = len(t.get("/tasks/export.csv?period=all").get_data(as_text=True).splitlines())
     t.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})
     assert len(t.get("/tasks/export.csv?period=all").get_data(as_text=True).splitlines()) == before
+
+
+
+def test_every_manager_can_view_a_department(app):
+    """A manager who heads nothing can still switch to see the Accounting department as a whole."""
+    from models import Division, User
+    with app.app_context():
+        acc = Division.query.filter_by(name="Accounting").first().id
+        n_acc = Task.query.filter_by(division_id=acc).count()
+    c = app.test_client(); login(c, "johan.botha@example.com")   # Taxation manager
+    html = c.get("/").get_data(as_text=True)
+    assert html.index("Taxation department") < html.index("Accounting department")
+    c.post("/view", data={"csrf_token": "tok", "view": f"dept:{acc}", "next": "/"})
+    rows = c.get("/tasks/export.csv?period=all").get_data(as_text=True).strip().splitlines()[1:]
+    assert len(rows) == n_acc and all(r.split(",")[5] == "Accounting" for r in rows)
+    c.post("/view", data={"csrf_token": "tok", "view": "dept:abc", "next": "/"})       # junk is ignored
+    assert len(c.get("/tasks/export.csv?period=all").get_data(as_text=True).strip().splitlines()[1:]) == n_acc

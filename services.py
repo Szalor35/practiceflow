@@ -160,13 +160,25 @@ def is_own_task(user: User, task: Task) -> bool:
     return user.id in (task.assignee_id, task.reviewer_id, task.partner_id)
 
 
-VIEW_SCOPES = ("mine", "dept", "all")
+VIEW_SCOPES = ("mine", "dept", "all")  # plus "dept:<division id>" for a specific department
+
+
+def valid_scope(v: str | None) -> bool:
+    if v in VIEW_SCOPES:
+        return True
+    return bool(v) and v.startswith("dept:") and v[5:].isdigit()
+
+
+def scope_division_ids(user: User, scope: str) -> set[int]:
+    if scope.startswith("dept:"):
+        return {int(scope[5:])}
+    return headed_division_ids(user)
 
 
 def headed_division_ids(user: User) -> set[int]:
     """Departments a manager/partner runs: divisions they head, plus their own division (managers)."""
     ids = {d for (d,) in db.session.query(Division.id).filter(Division.head_id == user.id)}
-    if user.division_id and user.role == "manager":
+    if user.division_id and user.role in ("manager", "partner"):
         ids.add(user.division_id)
     return ids
 
@@ -197,8 +209,8 @@ def scope_tasks(q, user: User | None):
         my_clients = db.session.query(Client.id).filter(Client.partner_id == user.id)
         return q.filter(db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id,
                                Task.partner_id == user.id, Task.client_id.in_(my_clients)))
-    if scope == "dept":
-        return q.filter(Task.division_id.in_(headed_division_ids(user) or {-1}))
+    if scope.startswith("dept"):
+        return q.filter(Task.division_id.in_(scope_division_ids(user, scope) or {-1}))
     return q
 
 
@@ -211,8 +223,8 @@ def visible_client_ids(user: User) -> set[int] | None:
     scope = view_scope(user)
     if scope == "all":
         return None
-    if scope == "dept":
-        divs = headed_division_ids(user) or {-1}
+    if scope.startswith("dept"):
+        divs = scope_division_ids(user, scope) or {-1}
         ids = {cid for (cid,) in db.session.query(ClientService.client_id).join(
             TaskTemplate, ClientService.template_id == TaskTemplate.id).filter(
             ClientService.active.is_(True), TaskTemplate.division_id.in_(divs))}
