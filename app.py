@@ -5,7 +5,7 @@ import csv
 import io
 import os
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -37,6 +37,10 @@ from models import (
     STATUS_LABELS,
     STATUSES,
     BOARD_TYPES,
+    DEADLINE_DAYS,
+    SERVICE_FREQUENCIES,
+    VAT_CATEGORIES,
+    ReminderLog,
     Client,
     ClientService,
     Division,
@@ -59,9 +63,16 @@ from services import (
     dashboard_data,
     ensure_period_generated,
     generate_tasks_for_period,
+    StageError,
+    available_actions,
     pipeline_columns,
     pipeline_summary,
+    refresh_client_due_dates,
+    send_deadline_reminders,
+    pending_reminders,
+    stage_action,
     status_change_error,
+    workload_summary,
 )
 
 load_dotenv()
@@ -82,6 +93,15 @@ def _migrate(app):
         ("task_update", "new_stage", "VARCHAR(120)"),
         ("division", "board_type", "VARCHAR(20) DEFAULT 'monthly'"),
         ("client", "anniversary_month", "INTEGER"),
+        ("client", "vat_category", "VARCHAR(1) DEFAULT ''"),
+        ("client", "deadline_day", "INTEGER"),
+        ("task_template", "use_client_deadline", "BOOLEAN DEFAULT FALSE"),
+        ("client_service", "frequency", "VARCHAR(20) DEFAULT 'monthly'"),
+        ("task", "returned", "BOOLEAN DEFAULT FALSE"),
+        ("task", "vat_due", "BOOLEAN DEFAULT FALSE"),
+        ("task", "vat_due_date", "DATE"),
+        ("task", "partner_id", "INTEGER"),
+        ("task_update", "stage", "VARCHAR(120)"),
     ]
     insp = inspect(db.engine)
     existing = {t: {c["name"] for c in insp.get_columns(t)} for t in {n[0] for n in new_columns}}
@@ -238,7 +258,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 session.clear()
         if "csrf" not in session:
             session["csrf"] = secrets.token_urlsafe(32)
-        if request.method == "POST":
+        if request.method == "POST" and request.path != "/cron/reminders":
             token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
             if not token or not secrets.compare_digest(token, session["csrf"]):
                 abort(400, "Invalid or missing form token - please reload the page and try again.")
@@ -263,6 +283,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             "today": today(),
             "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
+            "VAT_CATEGORIES": VAT_CATEGORIES,
+            "DEADLINE_DAYS": DEADLINE_DAYS,
+            "SERVICE_FREQUENCIES": SERVICE_FREQUENCIES,
             "nav_workflows": (
                 Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
                 if g.get("user") else []
@@ -514,6 +537,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         return render_template(
             "task_detail.html",
             task=t,
+            actions=available_actions(g.user, t) if t.stage_defs else set(),
             users=User.query.filter_by(active=True).order_by(User.name).all(),
             back=safe_next(request.args.get("back")) if request.args.get("back") else url_for("tasks"),
         )
@@ -540,10 +564,13 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("task_detail", task_id=t.id))
         old = t.status
         if new_status != old and t.stage_defs:
-            if new_status == "completed":
-                t.stage = t.stage_defs[-1]["name"]
-            elif new_status == "not_started":
-                t.stage = None
+            if new_status == "not_applicable":
+                pass
+            elif old == "not_applicable":  # reopen: status follows the stage again
+                new_status = status_for_stage(t.stage_defs, t.stage_index, t.returned)
+            else:
+                flash("This job follows a workflow – use the stage buttons on the job page.", "error")
+                return redirect(url_for("task_detail", task_id=t.id))
         if new_status != old:
             t.status = new_status
             if new_status in DONE_STATUSES:
@@ -560,45 +587,25 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash(f"“{t.title}” updated to {t.status_label}." if new_status != old else "Note added.", "success")
         return redirect(back)
 
-    @app.route("/tasks/<int:task_id>/stage", methods=["POST"])
+    @app.route("/tasks/<int:task_id>/action", methods=["POST"])
     @login_required
-    def task_stage(task_id):
-        """Move an annual-workflow job to another pipeline stage."""
+    def task_action(task_id):
+        """Workflow actions on a staged job: start, complete, approve, send back, clear note, resubmit, move back, comment."""
         t = get_task_or_404(task_id)
-        if not can_edit_task(g.user, t):
+        if not can_edit_task(g.user, t) and not g.user.is_manager:
             abort(403)
-        defs = t.stage_defs
-        back = safe_next(request.form.get("next")) if request.form.get("next") else url_for("task_detail", task_id=t.id)
+        f = request.form
+        back = safe_next(f.get("next")) if f.get("next") else url_for("task_detail", task_id=t.id)
         try:
-            idx = int(request.form.get("stage", ""))
-        except ValueError:
-            abort(400)
-        if not defs or not -1 <= idx < len(defs):
-            abort(400)
-        comment = (request.form.get("comment") or "").strip()
-        new_status = status_for_stage(defs, idx)
-        err = status_change_error(g.user, t, new_status)
-        if err:
-            flash(err.replace("“In review”", "a review stage"), "error")
+            msg = stage_action(g.user, t, f.get("action", ""), comment=f.get("comment", ""),
+                               notes=f.get("notes", "").splitlines(), note_id=int_or_none(f.get("note_id")),
+                               target=int_or_none(f.get("target")))
+        except StageError as exc:
+            db.session.rollback()
+            flash(str(exc), "error")
             return redirect(back)
-        if idx == t.stage_index and not comment:
-            return redirect(back)
-        old_status, old_stage = t.status, t.stage
-        t.stage = defs[idx]["name"] if idx >= 0 else None
-        t.status = new_status
-        if new_status in DONE_STATUSES and old_status not in DONE_STATUSES:
-            t.completed_at, t.completed_by_id = utcnow(), g.user.id
-        elif new_status not in DONE_STATUSES:
-            t.completed_at, t.completed_by_id = None, None
-        moved = t.stage != old_stage
-        db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id,
-                                  old_status=old_status if new_status != old_status else None,
-                                  new_status=new_status if new_status != old_status else None,
-                                  new_stage=(t.stage or "Not started") if moved else None, comment=comment))
-        t.updated_at = utcnow()
         db.session.commit()
-        who = t.client.name if t.client else t.title
-        flash(f"{who} moved to “{t.stage or 'Not started'}”." if moved else "Note added.", "success")
+        flash(msg, "success")
         return redirect(back)
 
     @app.route("/workflows/<int:division_id>")
@@ -612,27 +619,47 @@ def create_app(test_config: dict | None = None) -> Flask:
                      if tp.stage_defs]
         if not templates:
             return render_template("workflow.html", division=d, templates=[], tpl=None, columns=[], args=request.args,
-                                   users=[], counts={})
+                                   users=[], counts={}, summary=[], periods=[], period="", overview=False)
         tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
         show = request.args.get("show", "open")
-        q = Task.query.outerjoin(Client).filter(Task.template_id == tpl.id)
+        period = request.args.get("period", "")
+        # Clerks only see their own work; managers, partners and admins see everything.
+        overview = g.user.is_manager
+
+        def scoped(q):
+            if not overview:
+                q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id,
+                                 Task.partner_id == g.user.id))
+            return q
+
+        q = scoped(Task.query.outerjoin(Client).filter(Task.template_id == tpl.id))
         if show == "open":
             q = q.filter(Task.status.in_(OPEN_STATUSES))
         elif show == "done":
             q = q.filter(Task.status.in_(DONE_STATUSES))
+        if period and valid_period(period):
+            q = q.filter(Task.period == period)
         if request.args.get("assignee") == "me":
-            q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id))
+            q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id, Task.partner_id == g.user.id))
         elif request.args.get("assignee"):
             q = q.filter(Task.assignee_id == int_or_none(request.args["assignee"]))
+        if request.args.get("action"):
+            q = q.filter(Task.status.in_(OPEN_STATUSES))
         if request.args.get("q"):
             like = f"%{request.args['q'].strip()}%"
             q = q.filter(or_(Client.name.ilike(like), Client.code.ilike(like)))
         tasks_ = q.order_by(Task.due_date.is_(None), Task.due_date, Client.name).limit(2000).all()
-        counts = {tp.id: Task.query.filter(Task.template_id == tp.id, Task.status.in_(OPEN_STATUSES)).count()
+        if request.args.get("action"):
+            tasks_ = [x for x in tasks_ if x.action_by == request.args["action"]]
+        counts = {tp.id: scoped(Task.query.filter(Task.template_id == tp.id, Task.status.in_(OPEN_STATUSES))).count()
                   for tp in templates}
+        summary = workload_summary(tpl, today()) if overview else []
+        task_periods = sorted({p for (p,) in db.session.query(Task.period).filter(Task.template_id == tpl.id).distinct()},
+                              reverse=True)
         return render_template("workflow.html", division=d, templates=templates, tpl=tpl,
                                columns=pipeline_columns(tpl, tasks_), args=request.args, show=show,
-                               users=User.query.filter_by(active=True).order_by(User.name).all(), counts=counts)
+                               users=User.query.filter_by(active=True).order_by(User.name).all(), counts=counts,
+                               summary=summary, periods=task_periods, period=period, overview=overview)
 
     @app.route("/tasks/<int:task_id>/checklist", methods=["POST"])
     @login_required
@@ -641,11 +668,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not can_edit_task(g.user, t):
             abort(403)
         done = set(request.form.getlist("done"))
+        scope = request.form.get("scope")  # a stage name: only that stage's items are on the form
         items = t.checklist
         for i, item in enumerate(items):
+            if scope is not None and item.get("stage", "") != scope:
+                continue
             item["done"] = str(i) in done
         t.checklist = items
-        if t.status == "not_started" and done:
+        if t.status == "not_started" and done and not t.stage_defs:
             db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status="in_progress",
                                       comment="Checklist started"))
             t.status = "in_progress"
@@ -711,7 +741,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         updated, skipped = 0, 0
         for t in Task.query.filter(Task.id.in_(ids)).all():
             if new_status in STATUS_LABELS and new_status != t.status:
-                if not can_edit_task(g.user, t) or status_change_error(g.user, t, new_status):
+                if (not can_edit_task(g.user, t) or status_change_error(g.user, t, new_status)
+                        or (t.stage_defs and new_status != "not_applicable")):
                     skipped += 1
                     continue
                 db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status=new_status,
@@ -815,6 +846,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         c.paye_number = f.get("paye_number", "").strip()
         c.year_end_month = int_or_none(f.get("year_end_month")) or 2
         c.anniversary_month = int_or_none(f.get("anniversary_month"))
+        c.vat_category = f.get("vat_category") if f.get("vat_category") in dict(VAT_CATEGORIES) else ""
+        day = int_or_none(f.get("deadline_day"))
+        c.deadline_day = day if day in DEADLINE_DAYS else None
         c.contact_name = f.get("contact_name", "").strip()
         c.contact_email = f.get("contact_email", "").strip()
         c.partner_id = int_or_none(f.get("partner_id"))
@@ -831,8 +865,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         c = Client(active=True, year_end_month=2)
         if request.method == "POST":
             save_client_from_form(c)
-            if not c.name:
-                flash("Client name is required.", "error")
+            if not c.name or not c.deadline_day:
+                flash("Client name and the monthly deadline (15th or 25th) are required.", "error")
                 return client_form(c, True)
             if c.code and Client.query.filter_by(code=c.code).first():
                 flash("That client code is already in use.", "error")
@@ -848,7 +882,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     def client_edit(client_id):
         c = db.session.get(Client, client_id) or abort(404)
         if request.method == "POST":
-            code_before = c.code
+            code_before, deadline_before = c.code, c.deadline_day
             save_client_from_form(c)
             if not c.name:
                 flash("Client name is required.", "error")
@@ -857,8 +891,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                 db.session.rollback()
                 flash("That client code is already in use.", "error")
                 return redirect(url_for("client_edit", client_id=client_id))
+            moved = refresh_client_due_dates(c) if c.deadline_day != deadline_before else 0
             db.session.commit()
-            flash("Client saved.", "success")
+            flash("Client saved." + (f" Due dates of {moved} open job(s) moved to the {c.deadline_day}th." if moved else ""),
+                  "success")
             return redirect(url_for("client_detail", client_id=c.id))
         return client_form(c, False)
 
@@ -891,6 +927,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                 s.active = True
                 s.assignee_id = assignee
                 s.reviewer_id = reviewer
+                freq = f.get(f"freq_{tpl.id}")
+                s.frequency = freq if freq in {k for k, _, _ in SERVICE_FREQUENCIES} else "monthly"
                 db.session.flush()
                 touched.append(s.id)
             elif s is not None:
@@ -926,6 +964,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         t.checklist = f.get("checklist", "")
         t.active = f.get("active") == "on"
         t.show_on_board = f.get("show_on_board") == "on"
+        t.use_client_deadline = f.get("use_client_deadline") == "on"
         t.stages = "\n".join(l.strip() for l in f.get("stages", "").splitlines() if l.strip())
 
     @app.route("/templates/new", methods=["GET", "POST"])
@@ -1039,6 +1078,44 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("tasks", period=period))
         logs = GenerationLog.query.order_by(GenerationLog.created_at.desc()).limit(24).all()
         return render_template("generate.html", logs=logs, periods=available_periods(today()), period=current_period())
+
+    # ------------------------------------------------------------------ deadline reminders
+    def app_url():
+        return os.environ.get("APP_URL") or request.host_url if request else os.environ.get("APP_URL", "")
+
+    @app.route("/reminders", methods=["GET", "POST"])
+    @manager_required
+    def reminders():
+        from mailer import mail_configured
+        from services import reminder_date
+
+        if request.method == "POST":
+            stats = send_deadline_reminders(today(), app_url())
+            flash(f"{stats['emails']} reminder email(s) covering {stats['tasks']} job(s): "
+                  f"{stats['delivered']} sent, {stats['failed']} not sent"
+                  + ("" if mail_configured() else " (email isn't configured yet – logged only)") + ".",
+                  "success" if stats["failed"] == 0 else "error")
+            return redirect(url_for("reminders"))
+        upcoming = (Task.query.filter(Task.status.in_(OPEN_STATUSES), Task.assignee_id.isnot(None),
+                                      Task.due_date >= today(), Task.due_date <= today() + timedelta(days=21))
+                    .order_by(Task.due_date).all())
+        log = ReminderLog.query.order_by(ReminderLog.sent_at.desc()).limit(100).all()
+        return render_template("reminders.html", pending=pending_reminders(today()), upcoming=upcoming, log=log,
+                               reminder_date=reminder_date, mail_ok=mail_configured())
+
+    @app.route("/cron/reminders", methods=["GET", "POST"])
+    def cron_reminders():
+        """Called daily by a scheduler (e.g. Google Cloud Scheduler) with header X-Cron-Token."""
+        expected = os.environ.get("CRON_TOKEN", "")
+        got = request.headers.get("X-Cron-Token", "")
+        if not expected or not secrets.compare_digest(got, expected):
+            abort(403)
+        return send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url))
+
+    @app.cli.command("send-reminders")
+    def cli_send_reminders():
+        """Email clerks about jobs due in 2 days (run once a day, e.g. 07:00)."""
+        click.echo(send_deadline_reminders(today(), os.environ.get("APP_URL", "")))
 
     # ------------------------------------------------------------------ errors
     @app.errorhandler(403)

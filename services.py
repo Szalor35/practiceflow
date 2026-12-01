@@ -18,10 +18,15 @@ from models import (
     TaskTemplate,
     TaskUpdate,
     User,
+    ReviewNote,
     add_months,
     db,
+    status_for_stage,
+    utcnow,
     parse_period,
     period_str,
+    vat_due_date,
+    vat_due_in,
 )
 
 
@@ -49,8 +54,9 @@ def generate_tasks_for_period(period: str, run_by: User | None = None, service_i
         if svc.id in existing:
             continue
         tpl, client = svc.template, svc.client
-        if not tpl.applies_to(year, month, client):
+        if not tpl.applies_to(year, month, client, svc.frequency):
             continue
+        vat = tpl.has_vat_stages and vat_due_in(client, month)
         task = Task(
             title=tpl.name,
             period=period,
@@ -60,16 +66,47 @@ def generate_tasks_for_period(period: str, run_by: User | None = None, service_i
             division_id=tpl.division_id,
             assignee_id=svc.assignee_id,
             reviewer_id=svc.reviewer_id if tpl.requires_review else None,
-            due_date=tpl.due_date_for(year, month),
+            due_date=tpl.due_date_for(year, month, client),
             status="not_started",
+            vat_due=vat,
+            vat_due_date=vat_due_date(year, month) if vat else None,
+            partner_id=client.partner_id if any(s["kind"] == "partner" for s in tpl.stage_defs) else None,
         )
-        task.checklist = [{"item": i, "done": False} for i in tpl.checklist_items]
+        task.checklist = build_checklist(tpl, vat)
         db.session.add(task)
         created += 1
     if service_ids is None:
         db.session.add(GenerationLog(period=period, created_count=created, run_by_id=run_by.id if run_by else None))
     db.session.commit()
     return created
+
+
+def build_checklist(tpl: TaskTemplate, vat_due: bool) -> list[dict]:
+    """Plain checklist items plus each stage's items (VAT-only items only in VAT periods)."""
+    items = [{"item": i, "done": False} for i in tpl.checklist_items]
+    for st in tpl.stage_defs:
+        if st["kind"] == "vat" and not vat_due:
+            continue
+        for it in st["items"]:
+            if it["vat"] and not vat_due:
+                continue
+            items.append({"item": it["item"], "done": False, "stage": st["name"]})
+    return items
+
+
+def refresh_client_due_dates(client: Client) -> int:
+    """After a client's deadline day changes, move the due date of their open deadline-driven jobs."""
+    n = 0
+    tasks = (Task.query.join(TaskTemplate, Task.template_id == TaskTemplate.id)
+             .filter(Task.client_id == client.id, Task.status.in_(OPEN_STATUSES),
+                     TaskTemplate.use_client_deadline.is_(True)).all())
+    for t in tasks:
+        y, m = parse_period(t.period)
+        new_due = t.template.due_date_for(y, m, client)
+        if new_due != t.due_date:
+            t.due_date = new_due
+            n += 1
+    return n
 
 
 def ensure_period_generated(period: str):
@@ -81,7 +118,7 @@ def ensure_period_generated(period: str):
 def can_edit_task(user: User, task: Task) -> bool:
     if user.is_admin:
         return True
-    if user.id in (task.assignee_id, task.reviewer_id):
+    if user.id in (task.assignee_id, task.reviewer_id, task.partner_id):
         return True
     if user.division_id is None:
         return user.is_manager
@@ -276,3 +313,238 @@ def pipeline_summary(today: date):
             })
         out.append({"division": d, "rows": rows})
     return out
+
+
+# --------------------------------------------------------------------------- stage engine (pipelines)
+class StageError(Exception):
+    """A workflow action that isn't allowed right now; the message is shown to the user."""
+
+
+def is_clerk_for(user: User, task: Task) -> bool:
+    return user.id == task.assignee_id or can_manage_task(user, task)
+
+
+def can_review(user: User, task: Task, kind: str) -> bool:
+    """Who may approve / send back at a review stage. The preparer never reviews their own work."""
+    if user.is_admin:
+        return True
+    if user.id == task.assignee_id:
+        return False
+    if kind == "partner":
+        return user.id == task.partner_id if task.partner_id else user.is_partner
+    return user.id == task.reviewer_id or (user.is_manager and can_manage_task(user, task))
+
+
+def available_actions(user: User, task: Task) -> set[str]:
+    """Which buttons to show this user on a pipeline job."""
+    acts = set()
+    if task.is_done:
+        if can_manage_task(user, task):
+            acts.add("move_back")
+        return acts
+    st = task.current_stage
+    if st is None:
+        if is_clerk_for(user, task):
+            acts.add("start")
+    elif task.returned:
+        if is_clerk_for(user, task):
+            acts |= {"clear_note", "resubmit"}
+    elif st["kind"] in ("review", "partner"):
+        if can_review(user, task, st["kind"]):
+            acts |= {"approve", "send_back"}
+    elif is_clerk_for(user, task):
+        acts.add("complete")
+    if can_manage_task(user, task) and task.stage_index > 0:
+        acts.add("move_back")
+    return acts
+
+
+def _set_stage(task: Task, idx: int, user: User):
+    defs = task.stage_defs
+    task.stage = defs[idx]["name"] if idx >= 0 else None
+    task.status = status_for_stage(defs, idx, task.returned)
+    if task.status == "completed":
+        task.completed_at, task.completed_by_id = utcnow(), user.id
+    else:
+        task.completed_at, task.completed_by_id = None, None
+    task.updated_at = utcnow()
+
+
+def _log(task: Task, user: User, comment: str, stage: str | None, new_stage: str | None = None,
+         old_status: str | None = None):
+    db.session.add(TaskUpdate(task_id=task.id, user_id=user.id, comment=comment, stage=stage,
+                              new_stage=new_stage,
+                              old_status=old_status if old_status and old_status != task.status else None,
+                              new_status=task.status if old_status and old_status != task.status else None))
+
+
+def stage_action(user: User, task: Task, action: str, comment: str = "", notes: list[str] | None = None,
+                 note_id: int | None = None, target: int | None = None) -> str:
+    """Perform a workflow action. Returns a success message or raises StageError."""
+    defs = task.stage_defs
+    if not defs:
+        raise StageError("This task has no workflow stages.")
+    if action not in available_actions(user, task) and action != "comment":
+        raise StageError("You can't do that at this stage.")
+    st = task.current_stage
+    here = st["name"] if st else None
+    old_status = task.status
+    comment = (comment or "").strip()
+
+    if action == "comment":
+        if not comment:
+            raise StageError("Write a comment first.")
+        stage_name = defs[target]["name"] if target is not None and 0 <= target < len(defs) else here
+        _log(task, user, comment, stage_name)
+        return "Comment added."
+
+    if action == "start":
+        first = task.next_stage_index(-1)
+        _set_stage(task, first, user)
+        _log(task, user, comment, task.stage, new_stage=task.stage, old_status=old_status)
+        return f"Started – now at “{task.stage}”."
+
+    if action in ("complete", "approve"):
+        open_items = task.stage_checklist_open(here)
+        if open_items:
+            raise StageError(f"Tick off the {open_items} remaining checklist item(s) for “{here}” first.")
+        nxt = task.next_stage_index()
+        if nxt is None:
+            raise StageError("This is already the last stage.")
+        if action == "complete" and st["kind"] == "client" and not comment:
+            comment = "Client responded"
+        _set_stage(task, nxt, user)
+        verb = {"review": "Manager approved", "partner": "Partner approved"}.get(st["kind"], "Completed")
+        _log(task, user, comment or verb, here, new_stage=task.stage, old_status=old_status)
+        return "Job completed. 🎉" if task.status == "completed" else f"{verb} “{here}” – now at “{task.stage}”."
+
+    if action == "send_back":
+        notes = [n.strip() for n in (notes or []) if n.strip()]
+        if not notes:
+            raise StageError("Add at least one review note (one per line) so the clerk knows what to fix.")
+        rnd = 1 + max([n.round for n in task.review_notes if n.stage == here] or [0])
+        for text in notes:
+            db.session.add(ReviewNote(task_id=task.id, stage=here, round=rnd, text=text, raised_by_id=user.id))
+        task.returned = True
+        task.status = status_for_stage(defs, task.stage_index, True)
+        task.updated_at = utcnow()
+        _log(task, user, (comment + "\n" if comment else "") + f"Sent back to clerk with {len(notes)} review note(s)",
+             here, old_status=old_status)
+        return f"Sent back to {task.assignee.display_name if task.assignee else 'the clerk'} with {len(notes)} review note(s)."
+
+    if action == "clear_note":
+        note = db.session.get(ReviewNote, note_id or 0)
+        if not note or note.task_id != task.id or note.cleared_at:
+            raise StageError("Review note not found.")
+        if not comment:
+            raise StageError("Explain how the review note was cleared.")
+        note.response, note.cleared_at, note.cleared_by_id = comment, utcnow(), user.id
+        return "Review note cleared."
+
+    if action == "resubmit":
+        if task.open_review_notes:
+            raise StageError(f"Clear all review notes first ({len(task.open_review_notes)} still open).")
+        task.returned = False
+        task.status = status_for_stage(defs, task.stage_index, False)
+        task.updated_at = utcnow()
+        who = "partner" if st and st["kind"] == "partner" else "manager"
+        _log(task, user, comment or f"Review notes cleared – resubmitted to {who}", here, old_status=old_status)
+        return f"Resubmitted to the {who}."
+
+    if action == "move_back":
+        if target is None or not (0 <= target < len(defs)) or (target >= task.stage_index and not task.is_done):
+            raise StageError("Choose an earlier stage.")
+        if not comment:
+            raise StageError("Give a reason for moving the job back.")
+        task.returned = False
+        _set_stage(task, target, user)
+        _log(task, user, comment, here, new_stage=task.stage, old_status=old_status)
+        return f"Moved back to “{task.stage}”."
+
+    raise StageError("Unknown action.")
+
+
+# --------------------------------------------------------------------------- deadline reminders
+REMINDER_DAYS_BEFORE = 2
+
+
+def reminder_date(due: date, days_before: int = REMINDER_DAYS_BEFORE) -> date:
+    """Two days before the deadline; if that is a weekend, the Friday before."""
+    d = due - timedelta(days=days_before)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def pending_reminders(today: date) -> dict:
+    """Open jobs whose reminder is due today (or was missed) and not yet sent, grouped by clerk."""
+    from models import ReminderLog
+
+    # a failed SMTP send is retried on the next run; "not configured" counts as handled (logged only)
+    sent = {(r.task_id, r.due_date) for r in ReminderLog.query.filter(
+        ReminderLog.due_date >= today,
+        db.or_(ReminderLog.delivered.is_(True), ReminderLog.error.like("Email not configured%")))}
+    tasks = (Task.query.filter(Task.status.in_(OPEN_STATUSES), Task.assignee_id.isnot(None),
+                               Task.due_date >= today, Task.due_date <= today + timedelta(days=10))
+             .order_by(Task.due_date).all())
+    out = defaultdict(list)
+    for t in tasks:
+        if reminder_date(t.due_date) <= today and (t.id, t.due_date) not in sent:
+            out[t.assignee].append(t)
+    return out
+
+
+def send_deadline_reminders(today: date, app_url: str = "") -> dict:
+    """Email each clerk one summary of their jobs due soon. Safe to run more than once a day."""
+    from mailer import send_email
+    from models import ReminderLog, period_label
+
+    stats = {"emails": 0, "tasks": 0, "delivered": 0, "failed": 0}
+    for user, tasks in pending_reminders(today).items():
+        if not user or not user.active:
+            continue
+        lines, rows = [], []
+        for t in tasks:
+            where = t.client.name if t.client else "Internal"
+            stage = f" – stage: {t.stage}" if t.stage else ""
+            notes = f" – {len(t.open_review_notes)} review note(s) open" if t.open_review_notes else ""
+            link = f"{app_url.rstrip('/')}/tasks/{t.id}" if app_url else ""
+            lines.append(f"• {t.due_date:%a %d %b}: {where} – {t.title} ({period_label(t.period)}){stage}{notes} {link}")
+            rows.append(f"<tr><td style='padding:4px 10px 4px 0'><b>{t.due_date:%a %d %b}</b></td>"
+                        f"<td style='padding:4px 10px 4px 0'>{where}</td>"
+                        f"<td style='padding:4px 10px 4px 0'>{'<a href=\"' + link + '\">' if link else ''}{t.title}{'</a>' if link else ''}"
+                        f" <span style='color:#666'>({period_label(t.period)})</span></td>"
+                        f"<td style='padding:4px 0;color:#666'>{t.stage or t.status_label}{notes}</td></tr>")
+        first = (user.name or user.email).split(" ")[0]
+        due_days = sorted({t.due_date for t in tasks})
+        subject = f"Reminder: {len(tasks)} job(s) due {due_days[0]:%d %b}" + (" and later" if len(due_days) > 1 else "")
+        text = (f"Hi {first},\n\nThese jobs are due soon and are not finished yet:\n\n" + "\n".join(lines)
+                + "\n\nPlease update their status in PracticeFlow.\n")
+        html = (f"<p>Hi {first},</p><p>These jobs are due soon and are not finished yet:</p>"
+                f"<table style='border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px'>{''.join(rows)}</table>"
+                f"<p>Please update their status in PracticeFlow.</p>")
+        delivered, err = send_email(user.email, subject, text, html)
+        for t in tasks:
+            db.session.add(ReminderLog(user_id=user.id, task_id=t.id, due_date=t.due_date,
+                                       delivered=delivered, error=err))
+        stats["emails"] += 1
+        stats["tasks"] += len(tasks)
+        stats["delivered" if delivered else "failed"] += 1
+    db.session.commit()
+    return stats
+
+
+def workload_summary(template: TaskTemplate, today: date):
+    """Managers' view: open jobs per clerk, split by who has to act."""
+    rows = defaultdict(lambda: {"open": 0, "Clerk": 0, "Manager": 0, "Partner": 0, "Client": 0,
+                                "returned": 0, "overdue": 0, "not_started": 0})
+    for t in Task.query.filter(Task.template_id == template.id, Task.status.in_(OPEN_STATUSES)).all():
+        r = rows[t.assignee_id]
+        r["open"] += 1
+        r[t.action_by] += 1
+        r["returned"] += 1 if t.returned else 0
+        r["overdue"] += 1 if t.is_overdue(today) else 0
+        r["not_started"] += 1 if t.stage_index < 0 else 0
+    users = {u.id: u for u in User.query.all()}
+    out = [{"user": users.get(uid), **v} for uid, v in rows.items()]
+    return sorted(out, key=lambda r: (-r["overdue"], -r["open"]))

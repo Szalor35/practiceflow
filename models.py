@@ -9,7 +9,7 @@ from flask_sqlalchemy import SQLAlchemy
 
 db = SQLAlchemy()
 
-ROLES = ["staff", "manager", "admin"]
+ROLES = ["staff", "manager", "partner", "admin"]
 
 # Ordered workflow. `key` is stored in the DB; `label` is shown to people.
 STATUSES = [
@@ -36,28 +36,93 @@ BOARD_TYPES = [
     ("pipeline", "Stage pipeline per client (annual work)"),
 ]
 
-# A stage line may end in "| client" (waiting on the client) or "| review" (with the reviewer).
-STAGE_KINDS = {"client": "awaiting_client", "review": "review"}
+# Stage kinds (written after a "|" on the stage line):
+#   client  - waiting on the client            -> status "Awaiting client"
+#   review  - manager review (approve / send back with review notes)
+#   partner - partner review (approve / send back with review notes)
+#   vat     - only happens when VAT is due for the client in that period
+# Indented lines starting with "-" under a stage are that stage's checklist; every item must be
+# ticked before the stage can be completed. An item ending in "| vat" only applies in VAT periods.
+# The last stage is the finish line: reaching it completes the job.
+STAGE_KINDS = {"client": "awaiting_client", "review": "review", "partner": "review", "vat": "in_progress"}
+STAGE_ACTOR = {"": "Clerk", "vat": "Clerk", "client": "Client", "review": "Manager", "partner": "Partner"}
 
 
 def parse_stages(text: str | None) -> list[dict]:
     out = []
-    for line in (text or "").splitlines():
-        if not line.strip():
+    for raw in (text or "").splitlines():
+        if not raw.strip():
             continue
-        name, _, kind = line.partition("|")
+        stripped = raw.strip()
+        if stripped.startswith("-") and out:
+            item, _, flag = stripped.lstrip("-").partition("|")
+            out[-1]["items"].append({"item": item.strip(), "vat": flag.strip().lower() == "vat"})
+            continue
+        name, _, kind = stripped.partition("|")
         kind = kind.strip().lower()
-        out.append({"name": name.strip(), "kind": kind if kind in STAGE_KINDS else ""})
+        out.append({"name": name.strip(), "kind": kind if kind in STAGE_KINDS else "", "items": []})
     return out
 
 
-def status_for_stage(stages: list[dict], idx: int) -> str:
+def status_for_stage(stages: list[dict], idx: int, returned: bool = False) -> str:
     """Overall task status implied by being at stage `idx` (-1 = not started)."""
     if idx < 0 or not stages:
         return "not_started"
     if idx >= len(stages) - 1:
         return "completed"
+    if returned:
+        return "in_progress"  # back with the clerk to clear review notes
     return STAGE_KINDS.get(stages[idx]["kind"], "in_progress")
+
+
+# --------------------------------------------------------------------------- VAT (SARS categories)
+VAT_CATEGORIES = [
+    ("", "Not VAT registered"),
+    ("A", "Category A – two-monthly, periods ending Jan, Mar, May, Jul, Sep, Nov"),
+    ("B", "Category B – two-monthly, periods ending Feb, Apr, Jun, Aug, Oct, Dec"),
+    ("C", "Category C – monthly"),
+    ("D", "Category D – six-monthly, periods ending Feb and Aug"),
+    ("E", "Category E – annually, at financial year-end"),
+]
+
+
+def vat_due_in(client, month: int) -> bool:
+    """Does a VAT period end in `month` for this client?"""
+    cat = (client.vat_category or "").upper()
+    if cat == "A":
+        return month % 2 == 1
+    if cat == "B":
+        return month % 2 == 0
+    if cat == "C":
+        return True
+    if cat == "D":
+        return month in (2, 8)
+    if cat == "E":
+        return month == (client.year_end_month or 2)
+    return False
+
+
+def vat_due_date(year: int, month: int) -> date:
+    """eFiling deadline: last business day of the month after the VAT period."""
+    y, m = add_months(year, month, 1)
+    d = date(y, m, calendar.monthrange(y, m)[1])
+    while d.weekday() >= 5:
+        d = d.replace(day=d.day - 1)
+    return d
+
+
+# Per-client override of how often a monthly service is done; anchored to the client's year-end.
+SERVICE_FREQUENCIES = [
+    ("monthly", "Monthly", 1),
+    ("bimonthly", "Every 2 months", 2),
+    ("quarterly", "Quarterly", 3),
+    ("biannual", "Six-monthly", 6),
+    ("annual", "Annually (year-end)", 12),
+]
+SERVICE_STEP = {k: step for k, _, step in SERVICE_FREQUENCIES}
+
+# The firm's two monthly deadlines; each client is on one of them.
+DEADLINE_DAYS = [15, 25]
 
 PRIORITIES = [("normal", "Normal"), ("high", "High"), ("low", "Low")]
 
@@ -113,7 +178,12 @@ class User(db.Model):
 
     @property
     def is_manager(self):
-        return self.role in ("manager", "admin")
+        """Managers, partners and admins can sign off reviews and manage work."""
+        return self.role in ("manager", "partner", "admin")
+
+    @property
+    def is_partner(self):
+        return self.role in ("partner", "admin")
 
     @property
     def initials(self):
@@ -152,6 +222,8 @@ class Client(db.Model):
     paye_number = db.Column(db.String(60), default="")
     year_end_month = db.Column(db.Integer, default=2)  # 1-12
     anniversary_month = db.Column(db.Integer)  # CIPC registration anniversary month, 1-12
+    vat_category = db.Column(db.String(1), default="")  # SARS VAT category A-E, "" = not registered
+    deadline_day = db.Column(db.Integer)  # firm's monthly deadline for this client: 15 or 25
     contact_name = db.Column(db.String(255), default="")
     contact_email = db.Column(db.String(255), default="")
     partner_id = db.Column(db.Integer, db.ForeignKey("user.id"))
@@ -180,6 +252,7 @@ class TaskTemplate(db.Model):
     checklist = db.Column(db.Text, default="")  # one item per line
     show_on_board = db.Column(db.Boolean, default=True)  # appears on the month-end board
     stages = db.Column(db.Text, default="")  # pipeline stages, one per line (see parse_stages)
+    use_client_deadline = db.Column(db.Boolean, default=False)  # due day = client's 15th/25th deadline
     active = db.Column(db.Boolean, default=True)
 
     division = db.relationship("Division")
@@ -198,9 +271,17 @@ class TaskTemplate(db.Model):
             return len(parse_int_list(months)) >= 6
         return False
 
-    def applies_to(self, year: int, month: int, client: Client) -> bool:
+    @property
+    def has_vat_stages(self):
+        return any(s["kind"] == "vat" for s in self.stage_defs)
+
+    def applies_to(self, year: int, month: int, client: Client, service_frequency: str | None = None) -> bool:
         if self.frequency == "monthly":
-            return True
+            step = SERVICE_STEP.get(service_frequency or "monthly", 1)
+            if step == 1 or (month - (client.year_end_month or 2)) % step == 0:
+                return True
+            # books must be done whenever a VAT return falls due, even off-cycle
+            return self.has_vat_stages and vat_due_in(client, month)
         if self.frequency == "months":
             return month in parse_int_list(self.months)
         if self.frequency in ("ye_offset", "anniversary"):
@@ -213,9 +294,12 @@ class TaskTemplate(db.Model):
                     return True
         return False
 
-    def due_date_for(self, year: int, month: int) -> date:
+    def due_date_for(self, year: int, month: int, client: Client | None = None) -> date:
         y, m = add_months(year, month, self.due_month_offset or 0)
-        day = min(max(self.due_day or 1, 1), calendar.monthrange(y, m)[1])
+        wanted = self.due_day or 1
+        if self.use_client_deadline and client is not None and client.deadline_day:
+            wanted = client.deadline_day
+        day = min(max(wanted, 1), calendar.monthrange(y, m)[1])
         return date(y, m, day)
 
     @property
@@ -249,6 +333,7 @@ class ClientService(db.Model):
     template_id = db.Column(db.Integer, db.ForeignKey("task_template.id"), nullable=False)
     assignee_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    frequency = db.Column(db.String(20), default="monthly")  # for monthly services: see SERVICE_FREQUENCIES
     active = db.Column(db.Boolean, default=True)
 
     client = db.relationship("Client", back_populates="services")
@@ -271,6 +356,10 @@ class Task(db.Model):
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     status = db.Column(db.String(30), nullable=False, default="not_started", index=True)
     stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
+    returned = db.Column(db.Boolean, default=False)  # sent back to the clerk with review notes
+    vat_due = db.Column(db.Boolean, default=False)  # a VAT return falls due in this period
+    vat_due_date = db.Column(db.Date)
+    partner_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     priority = db.Column(db.String(10), default="normal")
     due_date = db.Column(db.Date, index=True)
     notes = db.Column(db.Text, default="")
@@ -286,6 +375,10 @@ class Task(db.Model):
     assignee = db.relationship("User", foreign_keys=[assignee_id])
     reviewer = db.relationship("User", foreign_keys=[reviewer_id])
     completed_by = db.relationship("User", foreign_keys=[completed_by_id])
+    partner = db.relationship("User", foreign_keys=[partner_id])
+    review_notes = db.relationship(
+        "ReviewNote", back_populates="task", cascade="all, delete-orphan", order_by="ReviewNote.id"
+    )
     updates = db.relationship(
         "TaskUpdate",
         back_populates="task",
@@ -313,6 +406,48 @@ class Task(db.Model):
                 return i
         return -1
 
+    def stage_applies(self, idx: int) -> bool:
+        defs = self.stage_defs
+        return 0 <= idx < len(defs) and (defs[idx]["kind"] != "vat" or self.vat_due)
+
+    def next_stage_index(self, idx: int | None = None) -> int | None:
+        """The next stage after `idx` (default: current), skipping VAT stages outside VAT periods."""
+        i = self.stage_index if idx is None else idx
+        defs = self.stage_defs
+        for j in range(i + 1, len(defs)):
+            if self.stage_applies(j):
+                return j
+        return None
+
+    @property
+    def current_stage(self) -> dict | None:
+        i = self.stage_index
+        return self.stage_defs[i] if i >= 0 else None
+
+    @property
+    def is_done(self):
+        return self.status in DONE_STATUSES
+
+    @property
+    def action_by(self) -> str:
+        """Who has to act next: Clerk / Manager / Partner / Client."""
+        if self.is_done:
+            return ""
+        st = self.current_stage
+        if st is None or self.returned:
+            return "Clerk"
+        return STAGE_ACTOR.get(st["kind"], "Clerk")
+
+    def stage_checklist(self, stage_name: str):
+        return [(i, c) for i, c in enumerate(self.checklist) if c.get("stage") == stage_name]
+
+    def stage_checklist_open(self, stage_name: str) -> int:
+        return sum(1 for _, c in self.stage_checklist(stage_name) if not c.get("done"))
+
+    @property
+    def open_review_notes(self):
+        return [n for n in self.review_notes if not n.cleared_at]
+
     @property
     def checklist(self):
         try:
@@ -339,6 +474,7 @@ class TaskUpdate(db.Model):
     old_status = db.Column(db.String(30))
     new_status = db.Column(db.String(30))
     new_stage = db.Column(db.String(120))
+    stage = db.Column(db.String(120))  # the stage this comment/update relates to
     comment = db.Column(db.Text, default="")
     created_at = db.Column(db.DateTime, default=utcnow, index=True)
 
@@ -356,3 +492,37 @@ class GenerationLog(db.Model):
     created_at = db.Column(db.DateTime, default=utcnow)
 
     run_by = db.relationship("User")
+
+
+class ReviewNote(db.Model):
+    """A review point raised by the manager/partner, answered and cleared by the clerk."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), nullable=False, index=True)
+    stage = db.Column(db.String(120))
+    round = db.Column(db.Integer, default=1)
+    text = db.Column(db.Text, nullable=False)
+    raised_by_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, default=utcnow)
+    response = db.Column(db.Text, default="")
+    cleared_by_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    cleared_at = db.Column(db.DateTime)
+
+    task = db.relationship("Task", back_populates="review_notes")
+    raised_by = db.relationship("User", foreign_keys=[raised_by_id])
+    cleared_by = db.relationship("User", foreign_keys=[cleared_by_id])
+
+
+class ReminderLog(db.Model):
+    """One row per deadline reminder email sent, so a reminder is never sent twice."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), index=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), index=True)
+    due_date = db.Column(db.Date)
+    sent_at = db.Column(db.DateTime, default=utcnow)
+    delivered = db.Column(db.Boolean, default=True)  # False = mail not configured, logged only
+    error = db.Column(db.Text, default="")
+
+    user = db.relationship("User")
+    task = db.relationship("Task")

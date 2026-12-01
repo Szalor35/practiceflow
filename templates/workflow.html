@@ -3,8 +3,9 @@
 {% block title %}{{ division.name }}{% endblock %}
 {% block content %}
 <div class="topbar">
-  <div><h1>{{ division.name }}</h1><div class="muted">{{ division.description }}</div></div>
-  <div class="actions"><a class="btn" href="{{ url_for('templates_list') }}">Edit stages</a></div>
+  <div><h1>{{ division.name }}</h1>
+    <div class="muted">{{ division.description }}{% if not overview %} · <b>showing your jobs</b>{% endif %}</div></div>
+  {% if g.user.is_manager %}<div class="actions"><a class="btn" href="{{ url_for('templates_list') }}">Edit stages</a></div>{% endif %}
 </div>
 
 {% if not tpl %}
@@ -16,35 +17,62 @@
 </div>
 {% endif %}
 
+{% if overview and summary %}
+<section class="card flush" style="margin-bottom:14px">
+  <div class="card-head" style="padding:14px 16px 0"><h2>Outstanding by clerk</h2><span class="small muted">Open {{ tpl.name|lower }} jobs, all months · click a number to filter</span></div>
+  <div class="table-wrap"><table class="wl-table">
+    <thead><tr><th>Clerk</th><th class="right">Open</th><th class="right">Not started</th><th class="right">With clerk</th><th class="right">Review notes</th><th class="right">With manager</th><th class="right">With partner</th><th class="right">With client</th><th class="right">Overdue</th></tr></thead>
+    <tbody>
+    {% set base = {'division_id': division.id, 't': tpl.id} %}
+    {% for r in summary %}{% set uid = r.user.id if r.user else '' %}
+      <tr>
+        <td>{{ person(r.user) }}</td>
+        <td class="right num"><a href="{{ url_for('workflow', assignee=uid, **base) }}">{{ r.open }}</a></td>
+        <td class="right num">{{ r.not_started or '–' }}</td>
+        <td class="right num">{% if r.Clerk %}<a href="{{ url_for('workflow', assignee=uid, action='Clerk', **base) }}">{{ r.Clerk }}</a>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.returned %}<span class="badge overdue">↩ {{ r.returned }}</span>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.Manager %}<a href="{{ url_for('workflow', assignee=uid, action='Manager', **base) }}">{{ r.Manager }}</a>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.Partner %}<a href="{{ url_for('workflow', assignee=uid, action='Partner', **base) }}">{{ r.Partner }}</a>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.Client %}<a href="{{ url_for('workflow', assignee=uid, action='Client', **base) }}">{{ r.Client }}</a>{% else %}–{% endif %}</td>
+        <td class="right num">{% if r.overdue %}<span class="badge overdue">⚠ {{ r.overdue }}</span>{% else %}0{% endif %}</td>
+      </tr>
+    {% endfor %}
+      <tr style="font-weight:650"><td>Total</td>
+        <td class="right num">{{ summary|sum(attribute='open') }}</td><td class="right num">{{ summary|sum(attribute='not_started') }}</td>
+        <td class="right num">{{ summary|sum(attribute='Clerk') }}</td><td class="right num">{{ summary|sum(attribute='returned') }}</td>
+        <td class="right num">{{ summary|sum(attribute='Manager') }}</td><td class="right num">{{ summary|sum(attribute='Partner') }}</td>
+        <td class="right num">{{ summary|sum(attribute='Client') }}</td><td class="right num">{{ summary|sum(attribute='overdue') }}</td></tr>
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+
 <form class="filters" method="get">
   <input type="hidden" name="t" value="{{ tpl.id }}">
   <input type="search" name="q" value="{{ args.get('q','') }}" placeholder="Search client…" aria-label="Search client">
+  <select name="period" aria-label="Month"><option value="">All months</option>{% for p in periods %}<option value="{{ p }}" {{ 'selected' if p == period }}>{{ period_label(p) }}</option>{% endfor %}</select>
   <select name="show" aria-label="Show"><option value="open">Open jobs</option><option value="done" {{ 'selected' if show=='done' }}>Completed</option><option value="all" {{ 'selected' if show=='all' }}>All</option></select>
-  <select name="assignee" aria-label="Assignee"><option value="">Anyone</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>
+  <select name="action" aria-label="Waiting on"><option value="">Waiting on anyone</option>{% for a in ['Clerk','Manager','Partner','Client'] %}<option value="{{ a }}" {{ 'selected' if args.get('action') == a }}>Waiting on {{ a|lower }}</option>{% endfor %}</select>
+  {% if overview %}<select name="assignee" aria-label="Clerk"><option value="">All clerks</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
   <button class="btn">Filter</button>
   <span class="small muted">{{ tpl.schedule_text }}</span>
 </form>
 
-<div class="kanban" style="--cols: {{ columns|length }}">
+<div class="kanban">
   {% for col in columns %}
   <section class="kcol" aria-label="{{ col.name }}">
-    <header><span class="kname">{% if col.kind == 'client' %}<span class="dot s-awaiting_client" title="Waiting on client"></span>{% elif col.kind == 'review' %}<span class="dot s-review" title="With reviewer"></span>{% elif loop.last %}<span class="dot s-completed" title="Done"></span>{% elif col.index < 0 %}<span class="dot s-not_started"></span>{% else %}<span class="dot s-in_progress"></span>{% endif %}{{ col.name }}</span><span class="kcount">{{ col.tasks|length }}</span></header>
+    <header><span class="kname">{% if col.kind == 'client' %}<span class="dot s-awaiting_client" title="Waiting on client"></span>{% elif col.kind in ('review', 'partner') %}<span class="dot s-review" title="Review"></span>{% elif loop.last %}<span class="dot s-completed" title="Done"></span>{% elif col.index < 0 %}<span class="dot s-not_started"></span>{% else %}<span class="dot s-in_progress"></span>{% endif %}{{ col.name }}</span><span class="kcount">{{ col.tasks|length }}</span></header>
     <div class="kcards">
     {% for t in col.tasks %}
       <article class="kcard {{ 'is-overdue' if t.is_overdue(today) }}">
         <a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
-        <div class="cell-sub">{% if t.client %}YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][t.client.year_end_month or 2] }} · {% endif %}opened {{ period_label(t.period) }}</div>
+        <div class="cell-sub">{{ period_label(t.period) }}{% if t.client and t.client.deadline_day %} · {{ t.client.deadline_day }}th deadline{% endif %}</div>
+        <div class="kbadges">
+          {% if t.returned %}<span class="badge overdue">↩ {{ t.open_review_notes|length }} review note{{ 's' if t.open_review_notes|length != 1 }}</span>{% endif %}
+          {% if t.vat_due %}<span class="tag" title="VAT201 due {{ t.vat_due_date|d }}">VAT · {{ t.vat_due_date|dshort }}</span>{% endif %}
+          {% if t.action_by %}<span class="tag">→ {{ t.action_by }}</span>{% endif %}
+        </div>
         <div class="kmeta"><span class="small">{{ person(t.assignee) }}</span><span class="small">{{ due(t) }}</span></div>
-        {% if can_edit_task(t) %}
-          {% set nxt = col.index + 1 %}
-          {% if nxt < (columns|length - 1) %}
-          <form method="post" action="{{ url_for('task_stage', task_id=t.id) }}" class="knext">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
-            <input type="hidden" name="stage" value="{{ nxt }}">
-            <button class="btn sm" title="Move to {{ columns[nxt + 1].name }}">Next: {{ columns[nxt + 1].name }} →</button>
-          </form>
-          {% endif %}
-        {% endif %}
       </article>
     {% else %}<div class="kempty">—</div>{% endfor %}
     </div>

@@ -15,8 +15,10 @@
     <label class="field full">Description / instructions<textarea name="description">{{ tpl.description or '' }}</textarea></label>
     <label class="field full">Checklist <span class="help">One step per line. Each task gets its own copy to tick off.</span><textarea name="checklist" rows="6">{{ tpl.checklist or '' }}</textarea></label>
     <label class="field full">Workflow stages <span class="help">For annual work tracked as a pipeline (AFS, tax returns, CIPC). One stage per line, in order; the last stage means done.
-      Add <code>| client</code> to a stage that waits on the client, or <code>| review</code> for a review stage. Leave empty for normal monthly tasks.</span>
-      <textarea name="stages" rows="7" placeholder="Info requested | client&#10;Info received&#10;Drafted&#10;Manager review | review&#10;Signed">{{ tpl.stages or '' }}</textarea></label>
+      After a stage name add <code>| client</code> (waiting on client), <code>| review</code> (manager approves or sends back with review notes), <code>| partner</code> (partner approves or sends back) or <code>| vat</code> (only in the client's VAT months).
+      Indented lines starting with <code>-</code> are that stage's checklist and must be ticked before the stage can be completed (end an item with <code>| vat</code> for VAT months only). Leave empty for normal monthly tasks.</span>
+      <textarea name="stages" rows="14" style="font-family:ui-monospace,Menlo,monospace;font-size:13px" placeholder="Info requested | client&#10;Info received&#10;Drafted&#10;Manager review | review&#10;Signed">{{ tpl.stages or '' }}</textarea></label>
+    <label class="check full"><input type="checkbox" name="use_client_deadline" {{ 'checked' if tpl.use_client_deadline }}> Due on the client's own monthly deadline (15th / 25th) instead of the day above</label>
     <label class="check"><input type="checkbox" name="requires_review" {{ 'checked' if tpl.requires_review }}> Requires reviewer sign-off</label>
     <label class="check"><input type="checkbox" name="show_on_board" id="board-cb" {{ 'checked' if tpl.show_on_board != False }}> Show on month-end board <span class="help">&nbsp;(untick for year-end / annual work)</span></label>
     <label class="check"><input type="checkbox" name="active" {{ 'checked' if tpl.active }}> Active</label>

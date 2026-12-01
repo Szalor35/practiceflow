@@ -4,7 +4,7 @@
 {% block content %}
 <div class="topbar">
   <div><div class="small"><a href="{{ url_for('clients') }}">← Clients</a></div><h1>{{ client.name }}</h1>
-    <div class="muted">{{ client.code or '' }} · {{ client.entity_type }} · Year-end {{ ['','January','February','March','April','May','June','July','August','September','October','November','December'][client.year_end_month or 2] }}{% if not client.active %} · <b>Inactive</b>{% endif %}</div></div>
+    <div class="muted">{{ client.code or '' }} · {{ client.entity_type }}{% if client.deadline_day %} · {{ client.deadline_day }}th deadline{% endif %} · Year-end {{ ['','January','February','March','April','May','June','July','August','September','October','November','December'][client.year_end_month or 2] }}{% if not client.active %} · <b>Inactive</b>{% endif %}</div></div>
   <div class="actions">
     <a class="btn" href="{{ url_for('task_new', client=client.id) }}">+ One-off task</a>
     {% if g.user.is_manager %}<a class="btn" href="{{ url_for('client_edit', client_id=client.id) }}">Edit details</a>{% endif %}
@@ -17,17 +17,18 @@
       <form method="post" action="{{ url_for('client_services', client_id=client.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="table-wrap"><table>
-          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>Preparer</th><th>Reviewer</th></tr></thead>
+          <thead><tr><th style="width:36px"></th><th>Recurring task</th><th>How often</th><th>Preparer / clerk</th><th>Reviewer / manager</th></tr></thead>
           <tbody>
           {% set ns = namespace(div=None) %}
           {% for tpl in templates %}
-            {% if ns.div != tpl.division_id %}{% set ns.div = tpl.division_id %}<tr><td colspan="4" style="background:var(--surface-2)"><h3 style="margin:0">{{ tpl.division.name }}</h3></td></tr>{% endif %}
+            {% if ns.div != tpl.division_id %}{% set ns.div = tpl.division_id %}<tr><td colspan="5" style="background:var(--surface-2)"><h3 style="margin:0">{{ tpl.division.name }}</h3></td></tr>{% endif %}
             {% set s = services.get(tpl.id) %}{% set on = s and s.active %}
             <tr><td><input type="checkbox" name="svc_{{ tpl.id }}" id="svc_{{ tpl.id }}" {{ 'checked' if on }} {{ 'disabled' if not g.user.is_manager }}></td>
               <td><label for="svc_{{ tpl.id }}" class="cell-title">{{ tpl.name }}</label><div class="cell-sub">{{ tpl.schedule_text }}</div></td>
+              <td>{% if tpl.frequency == 'monthly' %}<select name="freq_{{ tpl.id }}" aria-label="How often" {{ 'disabled' if not g.user.is_manager }}>{% for k, l, _ in SERVICE_FREQUENCIES %}<option value="{{ k }}" {{ 'selected' if s and s.frequency == k }}>{{ l }}</option>{% endfor %}</select>{% else %}<span class="small muted">{{ tpl.schedule_text.split(' · ')[0] }}</span>{% endif %}</td>
               <td><select name="assignee_{{ tpl.id }}" aria-label="Preparer" {{ 'disabled' if not g.user.is_manager }}><option value="">Unassigned</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
               <td>{% if tpl.requires_review %}<select name="reviewer_{{ tpl.id }}" aria-label="Reviewer" {{ 'disabled' if not g.user.is_manager }}><option value="">—</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td></tr>
-          {% else %}<tr><td colspan="4" class="empty">No recurring tasks defined yet.</td></tr>{% endfor %}
+          {% else %}<tr><td colspan="5" class="empty">No recurring tasks defined yet.</td></tr>{% endfor %}
           </tbody></table></div>
         {% if g.user.is_manager %}<div style="padding:12px 18px"><button class="btn primary">Save services</button> <span class="help">New services get this month's task immediately (if one falls due).</span></div>{% endif %}
       </form>
@@ -46,6 +47,8 @@
   <div class="stack">
     <section class="card"><h2>Details</h2>
       <dl class="props">
+        <dt>Deadline</dt><dd>{% if client.deadline_day %}<b>{{ client.deadline_day }}th</b> of each month{% else %}<span class="badge overdue">Not set</span>{% endif %}</dd>
+        <dt>VAT category</dt><dd>{{ (dict(VAT_CATEGORIES)[client.vat_category or ''])|truncate(60) }}</dd>
         <dt>Reg. no.</dt><dd>{{ client.registration_number or '—' }}</dd>
         <dt>Tax no.</dt><dd>{{ client.tax_number or '—' }}</dd>
         <dt>VAT no.</dt><dd>{{ client.vat_number or '—' }}</dd>

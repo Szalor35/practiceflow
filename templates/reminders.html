@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import due, person with context %}
+{% block title %}Deadline reminders{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Deadline reminders</h1>
+    <div class="muted">Two days before a job's deadline (the Friday before, if that's a weekend) each clerk gets one email listing their unfinished jobs.</div></div>
+  <form method="post" class="actions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn primary">Send today's reminders now</button></form>
+</div>
+{% if not mail_ok %}<div class="flash error" style="margin-bottom:14px">Email isn't configured yet, so reminders are only logged here, not sent. Set <code>MAIL_SERVER</code>, <code>MAIL_USERNAME</code> and <code>MAIL_PASSWORD</code> (see README → Email reminders).</div>{% endif %}
+
+<div class="grid g-2">
+  <section class="card flush">
+    <div class="card-head" style="padding:14px 16px 0"><h2>Due to go out today</h2><span class="small muted">{{ pending|length }} clerk(s)</span></div>
+    <ul class="list" style="padding:0 16px 10px">
+    {% for user, tasks in pending.items() %}
+      <li style="align-items:flex-start"><div class="grow" style="white-space:normal"><b>{{ user.display_name }}</b> <span class="muted small">{{ user.email }}</span>
+        <div class="small">{% for t in tasks %}{{ t.client.name if t.client else t.title }} – due {{ t.due_date|dshort }}{{ ', ' if not loop.last }}{% endfor %}</div></div></li>
+    {% else %}<li class="empty">Nothing to send today.</li>{% endfor %}
+    </ul>
+  </section>
+  <section class="card flush">
+    <div class="card-head" style="padding:14px 16px 0"><h2>Coming up (next 3 weeks)</h2></div>
+    <div class="table-wrap" style="max-height:340px"><table>
+      <thead><tr><th>Reminder</th><th>Deadline</th><th>Client / job</th><th>Clerk</th></tr></thead>
+      <tbody>{% for t in upcoming %}<tr><td class="num">{{ reminder_date(t.due_date)|dshort }}</td><td>{{ due(t) }}</td><td><a href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.client.name if t.client else t.title }}</a><div class="cell-sub">{{ t.title }}</div></td><td>{{ person(t.assignee) }}</td></tr>
+      {% else %}<tr><td colspan="4" class="empty">No open jobs due in the next 3 weeks.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+</div>
+
+<section class="card flush" style="margin-top:16px">
+  <div class="card-head" style="padding:14px 16px 0"><h2>Sent log</h2></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>To</th><th>Job</th><th>Deadline</th><th>Result</th></tr></thead>
+    <tbody>{% for r in log %}<tr><td class="small">{{ r.sent_at|dt }}</td><td>{{ r.user.display_name if r.user else '' }}</td><td>{% if r.task %}<a href="{{ url_for('task_detail', task_id=r.task.id) }}">{{ r.task.client.name if r.task.client else r.task.title }}</a>{% endif %}</td><td>{{ r.due_date|dshort }}</td>
+      <td>{% if r.delivered %}<span class="badge s-completed"><span class="dot"></span>Sent</span>{% else %}<span class="small muted">{{ r.error|truncate(70) }}</span>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No reminders sent yet.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

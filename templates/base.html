@@ -19,6 +19,7 @@
 {%- elif name == 'div' %}<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V9M12 14v1"/>
 {%- elif name == 'users' %}<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.4"/>
 {%- elif name == 'flow' %}<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>
+{%- elif name == 'bell' %}<path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/>
 {%- elif name == 'gen' %}<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v6M9 15h6"/>
 {%- endif -%}
 </svg>
@@ -41,6 +42,7 @@
     {% if g.user.is_manager %}
     <div class="section">Manage</div>
     <a href="{{ url_for('generate') }}" class="{{ 'active' if ep == 'generate' }}">{{ icon('gen') }} Monthly roll-over</a>
+    <a href="{{ url_for('reminders') }}" class="{{ 'active' if ep == 'reminders' }}">{{ icon('bell') }} Deadline reminders</a>
     {% endif %}
     {% if g.user.is_admin %}
     <a href="{{ url_for('divisions') }}" class="{{ 'active' if ep == 'divisions' }}">{{ icon('div') }} Workflow setup</a>

@@ -52,7 +52,7 @@ def test_csrf_required(app):
 
 def test_preparer_must_send_for_review(app):
     with app.app_context():
-        t = Task.query.join(TaskTemplate).filter(TaskTemplate.requires_review.is_(True),
+        t = Task.query.join(TaskTemplate).filter(TaskTemplate.requires_review.is_(True), TaskTemplate.stages == "",
                                                  Task.status == "in_progress").first()
         tid, email = t.id, t.assignee.email
         assert not t.assignee.is_manager
@@ -75,10 +75,13 @@ def test_generation_idempotent(app):
     with app.app_context():
         generate_tasks_for_period("2027-02")
         assert generate_tasks_for_period("2027-02") == 0
-        # Feb = VAT month and provisional/ITR month for Feb year-end clients
-        titles = {t.title for t in Task.query.filter_by(period="2027-02")}
-        assert "VAT201 return (bi-monthly)" in titles
-        assert "Provisional tax (IRP6)" in titles
+        feb = Task.query.filter_by(period="2027-02").all()
+        titles = {t.title for t in feb}
+        assert "Monthly accounting" in titles and "Provisional tax (IRP6)" in titles
+        # VAT is now part of the accounting job: Cat B (even months) clients have VAT due in Feb
+        acc = [t for t in feb if t.title == "Monthly accounting"]
+        assert any(t.vat_due for t in acc) and all(t.vat_due == (t.client.vat_category in ("B", "C")) for t in acc
+                                                    if t.client.vat_category != "E")
 
 
 def test_open_redirect_blocked(app):
@@ -92,7 +95,7 @@ def test_board_hides_year_end_work(app):
     with app.app_context():
         board_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=True)}
         hidden_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=False)}
-    assert {"Bank reconciliations", "Payroll run", "EMP201 submission & payment", "VAT201 return (bi-monthly)"} <= board_names
+    assert {"Monthly accounting", "Payroll run", "EMP201 submission & payment"} <= board_names
     assert {"Annual financial statements", "CIPC annual return", "Income tax return (ITR14 / ITR12)",
             "Provisional tax (IRP6)", "EMP501 interim reconciliation"} <= hidden_names
     c = app.test_client(); login(c, "thandi.mokoena@example.com")
@@ -100,37 +103,155 @@ def test_board_hides_year_end_work(app):
     with app.app_context():
         generate_tasks_for_period("2027-02")  # Feb: AFS/CIPC/ITR/IRP6 fall due for some clients
     html = c.get("/board?period=2027-02").get_data(as_text=True)
-    assert "Bank reconciliations" in html and "CIPC annual return" not in html and "Provisional tax" not in html
+    assert "Monthly accounting" in html and "CIPC annual return" not in html and "Provisional tax" not in html
     html_all = c.get("/board?period=2027-02&all=1").get_data(as_text=True)
     assert "Provisional tax" in html_all
 
 
-def test_pipeline_stages_and_signoff(app):
-    from models import status_for_stage
+def _post(c, tid, **data):
+    data["csrf_token"] = "tok"
+    return c.post(f"/tasks/{tid}/action", data=data)
+
+
+def test_accounting_review_loop(app):
+    """Clerk -> manager sends back -> clerk clears notes -> resubmit -> manager -> partner -> client -> done."""
+    from models import Client, ClientService, Division, User, ReviewNote
+    from services import generate_tasks_for_period
     with app.app_context():
-        tpl = TaskTemplate.query.filter_by(name="Annual financial statements").first()
-        defs = tpl.stage_defs
-        assert defs[0]["kind"] == "client" and defs[-1]["name"] == "Signed & issued"
-        assert status_for_stage(defs, -1) == "not_started"
-        assert status_for_stage(defs, 0) == "awaiting_client"
-        assert status_for_stage(defs, len(defs) - 1) == "completed"
-        t = Task.query.filter(Task.template_id == tpl.id, Task.status != "completed").first()
-        assert t is not None, "demo data should contain open AFS jobs"
-        tid, prep, rev = t.id, t.assignee.email, t.reviewer.email
-        last = len(defs) - 1
-    c = app.test_client(); login(c, prep)
-    c.post(f"/tasks/{tid}/stage", data={"stage": "3", "csrf_token": "tok"})
+        tpl = TaskTemplate.query.filter_by(name="Monthly accounting").first()
+        clerk = User.query.filter_by(email="pieter.van.wyk@example.com").first()
+        manager = User.query.filter_by(email="thandi.mokoena@example.com").first()
+        partner = User.query.filter_by(email="riaan.venter@example.com").first()
+        c = Client(name="Loop Test (Pty) Ltd", code="LOOP1", year_end_month=2, vat_category="C", deadline_day=15,
+                   partner_id=partner.id, active=True)
+        db.session.add(c); db.session.flush()
+        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=clerk.id,
+                                     reviewer_id=manager.id, frequency="monthly"))
+        db.session.commit()
+        generate_tasks_for_period("2027-03")
+        t = Task.query.filter_by(client_id=c.id, period="2027-03").one()
+        assert t.vat_due and t.due_date.day == 15 and t.partner_id == partner.id
+        tid = t.id
+        emails = clerk.email, manager.email, partner.email
+
+    cc = app.test_client(); login(cc, emails[0])
+    cm = app.test_client(); login(cm, emails[1])
+    cp = app.test_client(); login(cp, emails[2])
+
+    def task():
+        return db.session.get(Task, tid)
+
+    _post(cc, tid, action="start")
+    _post(cc, tid, action="complete", comment="Statements received")         # Documents requested -> received
+    _post(cc, tid, action="complete")                                          # blocked: checklist not ticked
     with app.app_context():
-        t = db.session.get(Task, tid); assert t.stage == defs[3]["name"] and t.status == "in_progress"
-    c.post(f"/tasks/{tid}/stage", data={"stage": str(last), "csrf_token": "tok"})  # preparer can't sign off
+        assert task().stage == "Documents received"
+        idxs = [str(i) for i, _ in task().stage_checklist("Documents received")]
+    cc.post(f"/tasks/{tid}/checklist", data={"csrf_token": "tok", "scope": "Documents received", "done": idxs})
+    _post(cc, tid, action="complete")
     with app.app_context():
-        assert db.session.get(Task, tid).status == "in_progress"
-    c2 = app.test_client(); login(c2, rev)
-    c2.post(f"/tasks/{tid}/stage", data={"stage": str(last), "comment": "Signed", "csrf_token": "tok"})
+        assert task().stage == "Capturing & reconciliations"
+        for st in ("Capturing & reconciliations", "Management accounts drafted"):
+            items = task().checklist
+            for c_ in items:
+                if c_.get("stage") == st:
+                    c_["done"] = True
+            task().checklist = items
+        db.session.commit()
+    _post(cc, tid, action="complete")
+    _post(cc, tid, action="complete")
     with app.app_context():
-        t = db.session.get(Task, tid)
-        assert t.status == "completed" and t.stage == "Signed & issued" and t.completed_at
-        assert t.updates[0].new_stage == "Signed & issued"
+        assert task().stage == "Manager review" and task().status == "review" and task().action_by == "Manager"
+    # the clerk can't approve their own work
+    _post(cc, tid, action="approve")
+    with app.app_context():
+        assert task().stage == "Manager review"
+    # manager sends back with 2 notes
+    _post(cm, tid, action="send_back", notes="Bank recon out by R100\nAttach creditor statements")
+    with app.app_context():
+        assert task().returned and len(task().open_review_notes) == 2 and task().action_by == "Clerk"
+        note_ids = [n.id for n in task().open_review_notes]
+    _post(cc, tid, action="resubmit")                                         # blocked: notes still open
+    with app.app_context():
+        assert task().returned
+    for nid in note_ids:
+        _post(cc, tid, action="clear_note", note_id=nid, comment="Fixed")
+    _post(cc, tid, action="resubmit")
+    with app.app_context():
+        assert not task().returned and task().stage == "Manager review"
+    _post(cm, tid, action="approve")
+    with app.app_context():
+        assert task().stage == "Partner review" and task().action_by == "Partner"
+    _post(cm, tid, action="approve")                                          # manager is not the partner
+    with app.app_context():
+        assert task().stage == "Partner review"
+    _post(cp, tid, action="approve", comment="Happy")
+    _post(cc, tid, action="complete", comment="Client approved by email")      # client approval
+    with app.app_context():
+        assert task().stage == "VAT201 submitted"                              # VAT stages apply (category C)
+        items = task().checklist
+        for c_ in items:
+            c_["done"] = True
+        task().checklist = items
+        db.session.commit()
+    _post(cc, tid, action="complete")
+    _post(cc, tid, action="complete")
+    with app.app_context():
+        t = task()
+        assert t.status == "completed" and t.stage == "Complete" and t.completed_at
+        comments = [u.comment for u in t.updates if u.stage == "Documents requested"]
+        assert "Statements received" in comments
+
+
+def test_vat_stages_skipped_outside_vat_months(app):
+    from models import Client, ClientService, User
+    from services import generate_tasks_for_period
+    with app.app_context():
+        tpl = TaskTemplate.query.filter_by(name="Monthly accounting").first()
+        clerk = User.query.filter_by(email="aisha.patel@example.com").first()
+        c = Client(name="No VAT Co", code="NOVAT", year_end_month=2, vat_category="B", deadline_day=25, active=True)
+        db.session.add(c); db.session.flush()
+        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=clerk.id, frequency="quarterly"))
+        db.session.commit()
+        # quarterly from Feb year-end: May, Aug, Nov, Feb. Cat B VAT is even months -> also Apr, Jun ...
+        made = {p: generate_tasks_for_period(p, service_ids=[c.services[0].id]) for p in
+                ("2027-03", "2027-04", "2027-05")}
+        assert made == {"2027-03": 0, "2027-04": 1, "2027-05": 1}
+        may = Task.query.filter_by(client_id=c.id, period="2027-05").one()
+        apr = Task.query.filter_by(client_id=c.id, period="2027-04").one()
+        assert not may.vat_due and apr.vat_due and apr.due_date.day == 25
+        assert not any(x.get("stage", "").startswith("VAT") for x in may.checklist)
+        assert all(not may.stage_applies(i) for i, d in enumerate(may.stage_defs) if d["kind"] == "vat")
+
+
+def test_clerk_sees_only_own_jobs(app):
+    from models import Division
+    with app.app_context():
+        acc = Division.query.filter_by(name="Accounting").first().id
+    c = app.test_client(); login(c, "aisha.patel@example.com")
+    html = c.get(f"/workflows/{acc}").get_data(as_text=True)
+    assert "showing your jobs" in html and "Outstanding by clerk" not in html
+    m = app.test_client(); login(m, "riaan.venter@example.com")
+    html = m.get(f"/workflows/{acc}").get_data(as_text=True)
+    assert "Outstanding by clerk" in html
+
+
+def test_deadline_reminders(app):
+    from datetime import date
+    from models import ReminderLog
+    from services import reminder_date, send_deadline_reminders
+    assert reminder_date(date(2027, 3, 15)) == date(2027, 3, 12)   # Mon 15th -> Sat 13th -> Fri 12th
+    assert reminder_date(date(2027, 3, 25)) == date(2027, 3, 23)   # Thu 25th -> Tue 23rd
+    with app.app_context():
+        t = Task.query.filter(Task.status != "completed", Task.assignee_id.isnot(None)).first()
+        t.due_date = date(2027, 3, 25)
+        db.session.commit()
+        stats = send_deadline_reminders(date(2027, 3, 23))
+        assert stats["emails"] >= 1 and stats["tasks"] >= 1
+        assert ReminderLog.query.filter_by(task_id=t.id).count() == 1
+        again = send_deadline_reminders(date(2027, 3, 23))           # never sent twice
+        assert ReminderLog.query.filter_by(task_id=t.id).count() == 1
+    assert app.test_client().get("/cron/reminders").status_code == 403
 
 
 def test_workflow_pages(app):
@@ -145,7 +266,5 @@ def test_workflow_pages(app):
     html = r.get_data(as_text=True)
     assert "Provisional tax (IRP6)" in html and "Income tax return" in html
     assert c.get(f"/workflows/{divs['Secretarial']}").status_code == 200
-    assert c.get(f"/workflows/{divs['Accounting']}").status_code == 302  # monthly -> month-end board
-    with app.app_context():
-        vat = TaskTemplate.query.filter(TaskTemplate.name.like("VAT201%")).first()
-        assert vat.division.name == "Accounting"
+    assert c.get(f"/workflows/{divs['Accounting']}").status_code == 200
+    assert c.get(f"/workflows/{divs['Payroll']}").status_code == 302  # monthly -> month-end board

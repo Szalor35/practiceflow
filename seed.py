@@ -20,11 +20,21 @@ from models import (
     db,
     status_for_stage,
 )
+from models import ReviewNote
 from services import generate_tasks_for_period
+
+REVIEW_NOTE_SAMPLES = [
+    "Bank recon for the FNB cheque account doesn't agree to the statement – difference of R1,250.",
+    "Please attach supplier statements for the top 5 creditors.",
+    "Fuel expenses look high vs last month – check for private use / misallocation.",
+    "VAT on the vehicle purchase claimed – input VAT not claimable on a passenger vehicle.",
+    "Loan account interest not accrued this month.",
+    "Debtors age analysis: follow up 120+ day balances and consider a provision.",
+]
 
 # name, description, board type
 DIVISIONS = [
-    ("Accounting", "Bookkeeping, bank reconciliations, management accounts and VAT201", "monthly"),
+    ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "pipeline"),
     ("Payroll", "Payroll runs, EMP201 and EMP501 reconciliations", "monthly"),
     ("Annual Financials", "Annual financial statements, from year-end info request to signed AFS", "pipeline"),
     ("Taxation", "Annual income tax returns and provisional tax", "pipeline"),
@@ -35,15 +45,32 @@ DIVISIONS = [
 # Stages: one per line; "| client" = waiting on the client, "| review" = with the reviewer;
 # the last stage means the job is done.
 TEMPLATES = [
-    # ---- Accounting (monthly)
-    ("Bank reconciliations", "Accounting", "monthly", "", 10, 1, True,
-     "Obtain bank statements\nCapture/import transactions\nReconcile to statement balance\nInvestigate unreconciled items", ""),
-    ("Debtors & creditors reconciliation", "Accounting", "monthly", "", 15, 1, True,
-     "Age analysis reviewed\nSupplier statements reconciled\nQueries sent to client", ""),
-    ("Monthly management accounts", "Accounting", "monthly", "", 20, 1, True,
-     "Journals posted\nTrial balance reviewed\nManagement pack prepared\nSent to client", ""),
-    ("VAT201 return (bi-monthly)", "Accounting", "months", "2,4,6,8,10,12", 25, 1, True,
-     "Input/output VAT reconciled to ledger\nVAT201 prepared\nSubmitted on eFiling\nPayment / refund followed up", ""),
+    # ---- Accounting: one job per client per period, due on the client's 15th / 25th deadline
+    ("Monthly accounting", "Accounting", "monthly", "", 25, 1, True, "",
+     "Documents requested | client\n"
+     "Documents received\n"
+     "  - Bank statements received for all accounts\n"
+     "  - Invoices and slips received\n"
+     "Capturing & reconciliations\n"
+     "  - Transactions captured\n"
+     "  - All bank accounts reconciled\n"
+     "  - Debtors reconciled\n"
+     "  - Creditors reconciled\n"
+     "  - VAT reconciled to the general ledger | vat\n"
+     "Management accounts drafted\n"
+     "  - Journals posted\n"
+     "  - Trial balance reviewed for obvious errors\n"
+     "  - Management pack prepared\n"
+     "Manager review | review\n"
+     "Partner review | partner\n"
+     "Sent to client for approval | client\n"
+     "VAT201 submitted | vat\n"
+     "  - VAT201 submitted on eFiling\n"
+     "  - Submission confirmation saved to the client file\n"
+     "VAT follow-up & payment | vat\n"
+     "  - Payment / refund confirmed on the SARS statement of account\n"
+     "  - Client informed\n"
+     "Complete"),
     # ---- Payroll (monthly)
     ("Payroll run", "Payroll", "monthly", "", 25, 0, True,
      "Changes & leave captured\nPayroll reviewed\nPayslips issued\nEFT file / payments released", ""),
@@ -56,7 +83,7 @@ TEMPLATES = [
     # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
     ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
      "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
-     "Partner review | review\nSent to client for approval | client\nSigned & issued"),
+     "Partner review | partner\nSent to client for approval | client\nSigned & issued"),
     # ---- Taxation (pipeline)
     ("Provisional tax (IRP6)", "Taxation", "ye_offset", "5,11", 31, 1, True, "",
      "Info / estimate requested | client\nEstimate prepared\nReviewed | review\nClient approved | client\n"
@@ -86,6 +113,7 @@ def seed_defaults():
         db.session.add(TaskTemplate(name=name, division_id=divs[div].id, frequency=freq, months=months,
                                     due_day=day, due_month_offset=off, requires_review=review,
                                     checklist=checklist, stages=stages, active=True,
+                                    use_client_deadline=(name == "Monthly accounting"),
                                     show_on_board=TaskTemplate.default_show_on_board(freq, months)))
     db.session.commit()
 
@@ -105,12 +133,14 @@ def seed_demo(today):
         ("Megan Smith", "manager", "Annual Financials"),
         ("Kabelo Molefe", "staff", "Annual Financials"),
         ("Zanele Mthembu", "staff", "Secretarial"),
+        ("Riaan Venter", "partner", None),
+        ("Lindiwe Zulu", "partner", None),
     ]
     staff = {}
     for name, role, div in staff_spec:
         email = name.lower().replace(" ", ".") + "@example.com"
         u = User.query.filter_by(email=email).first() or User(email=email, name=name, role=role)
-        u.division_id = divs[div].id
+        u.division_id = divs[div].id if div else None
         db.session.add(u)
         staff[name] = u
     db.session.flush()
@@ -119,7 +149,10 @@ def seed_demo(today):
             divs[div].head_id = staff[name].id
 
     by_div = {}
+    partners = [staff[n] for n, r, _ in staff_spec if r == "partner"]
     for name, role, div in staff_spec:
+        if not div:
+            continue
         by_div.setdefault(div, {"staff": [], "manager": None})
         if role == "manager":
             by_div[div]["manager"] = staff[name]
@@ -144,16 +177,18 @@ def seed_demo(today):
         c = Client(name=cname, code=code, year_end_month=ye, anniversary_month=rnd.randint(1, 12), entity_type="Company",
                    tax_number=f"9{rnd.randint(100000000, 999999999)}",
                    vat_number=f"4{rnd.randint(100000000, 999999999)}", active=True,
-                   partner_id=by_div["Accounting"]["manager"].id)
+                   partner_id=partners[i % len(partners)].id, deadline_day=(15, 25)[i % 2],
+                   vat_category=["B", "A", "C", "B", "", "A", "B", "E"][i % 8])
         db.session.add(c)
         db.session.flush()
         for tpl in templates:
             if tpl.division.name == "Payroll" and i % 3 == 2:
                 continue
-            if tpl.name.startswith("VAT") and i % 4 == 3:
-                continue
             team = by_div[tpl.division.name]
-            db.session.add(ClientService(client_id=c.id, template_id=tpl.id,
+            freq = "monthly"
+            if tpl.name == "Monthly accounting":
+                freq = ["monthly", "monthly", "monthly", "bimonthly", "quarterly", "monthly", "annual"][i % 7]
+            db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
                                          assignee_id=rnd.choice(team["staff"]).id,
                                          reviewer_id=team["manager"].id if team["manager"] else None))
         clients.append(c)
@@ -219,13 +254,30 @@ def seed_demo(today):
                 t.stage = defs[-1]["name"]
             else:
                 if status == "review":
-                    pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] == "review"]
+                    pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] in ("review", "partner")]
                 elif status == "awaiting_client":
                     pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] == "client"]
                 else:
-                    pool = [i for i, d in enumerate(defs[:-1]) if not d["kind"]]
+                    pool = [i for i, d in enumerate(defs[:-1]) if d["kind"] in ("", "vat")]
+                pool = [i for i in pool if t.stage_applies(i)]
                 idx = rnd.choice(pool or [0])
                 t.stage = defs[idx]["name"]
-                t.status = status_for_stage(defs, idx)
+                # tick the checklists of the stages already passed
+                passed = {d["name"] for d in defs[:idx]}
+                t.checklist = [{**c, "done": c.get("stage") in passed or (c.get("stage") is None and rnd.random() < .5)}
+                               for c in t.checklist]
+                # some jobs at a review stage were sent back with review notes
+                if defs[idx]["kind"] in ("review", "partner") and rnd.random() < 0.45:
+                    reviewer = t.reviewer if defs[idx]["kind"] == "review" else t.partner
+                    sample = rnd.sample(REVIEW_NOTE_SAMPLES, 2)
+                    for k, text in enumerate(sample):
+                        n = ReviewNote(task_id=t.id, stage=defs[idx]["name"], round=1, text=text,
+                                       raised_by_id=reviewer.id if reviewer else None,
+                                       created_at=datetime.utcnow() - timedelta(days=2))
+                        if k == 0 and rnd.random() < 0.6:
+                            n.response, n.cleared_at, n.cleared_by_id = "Corrected and re-reconciled", datetime.utcnow() - timedelta(days=1), t.assignee_id
+                        db.session.add(n)
+                    t.returned = True
+                t.status = status_for_stage(defs, idx, t.returned)
     # pipeline jobs that were never touched stay 'Not started' (stage None)
     db.session.commit()

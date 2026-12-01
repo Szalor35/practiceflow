@@ -13,34 +13,14 @@
 {% set editable = can_edit_task(task) %}
 <div class="grid g-main">
   <div class="stack">
-    {% if task.stage_defs %}
-    {% set si = task.stage_index %}
-    <section class="card">
-      <div class="card-head"><h2>Workflow stage</h2><span class="small muted num">{{ si + 1 }}/{{ task.stage_defs|length }}</span></div>
-      <form method="post" action="{{ url_for('task_stage', task_id=task.id) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <ol class="stepper">
-          <li><label class="{{ 'current' if si < 0 else 'done' }}"><input type="radio" name="stage" value="-1" {{ 'checked' if si < 0 }} {{ 'disabled' if not editable }}><span class="num">0</span>Not started</label></li>
-          {% for s in task.stage_defs %}
-          <li><label class="{{ 'current' if loop.index0 == si else ('done' if loop.index0 < si else '') }}"><input type="radio" name="stage" value="{{ loop.index0 }}" {{ 'checked' if loop.index0 == si }} {{ 'disabled' if not editable }}><span class="num">{{ '✓' if loop.index0 < si else loop.index }}</span>{{ s.name }}
-            {% if s.kind == 'client' %}<span class="tag">client</span>{% elif s.kind == 'review' %}<span class="tag">review</span>{% endif %}</label></li>
-          {% endfor %}
-        </ol>
-        {% if editable %}
-        <label class="field">Note <span class="help">optional – e.g. “AFS sent to client 12 March”</span><textarea name="comment"></textarea></label>
-        {% if task.reviewer and task.template.requires_review %}<p class="help">Only {{ task.reviewer.display_name }} (the reviewer) or a manager can move this job to the final stage.</p>{% endif %}
-        <div style="margin-top:10px"><button class="btn primary">Save stage</button></div>
-        {% endif %}
-      </form>
-    </section>
-    {% endif %}
+    {% if task.stage_defs %}{% include '_workflow_panel.html' %}{% endif %}
 
     {% if editable and task.stage_defs %}
     <section class="card">
-      <h2>Other status</h2>
+      <h2>Not applicable?</h2>
       <form method="post" action="{{ url_for('task_status', task_id=task.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label class="field">Mark as<select name="status"><option value="{{ task.status }}">— keep: {{ task.status_label }} —</option><option value="awaiting_client">Awaiting client</option><option value="not_applicable">Not applicable (e.g. dormant / deregistered)</option></select></label>
+        <label class="field">Mark as<select name="status"><option value="{{ task.status }}">— keep: {{ task.status_label }} —</option>{% if task.status == 'not_applicable' %}<option value="in_progress">Re-open job</option>{% else %}<option value="not_applicable">Not applicable (e.g. dormant / deregistered)</option>{% endif %}</select></label>
         <label class="field" style="flex:1;min-width:200px">Note<input type="text" name="comment" placeholder="What's outstanding / why"></label>
         <button class="btn">Save</button>
       </form>
@@ -63,7 +43,7 @@
     </section>
     {% endif %}
 
-    {% if task.checklist %}
+    {% if task.checklist and not task.stage_defs %}
     <section class="card">
       {% set cp = task.checklist_progress %}
       <div class="card-head"><h2>Checklist</h2><span class="small muted num">{{ cp[0] }}/{{ cp[1] }} done</span></div>
@@ -81,7 +61,7 @@
       {% for u in task.updates %}
         <li>{{ avatar(u.user) }}
           <div class="body"><div><b>{{ u.user.display_name if u.user else 'System' }}</b>
-            {% if u.new_stage %} moved to stage <b>{{ u.new_stage }}</b>{% elif u.new_status %} changed status {% if u.old_status %}from {{ STATUS_LABELS.get(u.old_status, u.old_status) }} {% endif %}to <b>{{ STATUS_LABELS.get(u.new_status, u.new_status) }}</b>{% else %} added a note{% endif %}
+            {% if u.new_stage %} moved to stage <b>{{ u.new_stage }}</b>{% elif u.stage and not u.new_status %} commented on <b>{{ u.stage }}</b>{% elif u.new_status %} changed status {% if u.old_status %}from {{ STATUS_LABELS.get(u.old_status, u.old_status) }} {% endif %}to <b>{{ STATUS_LABELS.get(u.new_status, u.new_status) }}</b>{% else %} added a note{% endif %}
             <span class="muted small"> · {{ u.created_at|dt }}</span></div>
             {% if u.comment %}<div class="comment">{{ u.comment }}</div>{% endif %}</div></li>
       {% else %}<li class="empty">No updates yet.</li>{% endfor %}
@@ -96,6 +76,8 @@
       <dl class="props">
         <dt>Assignee</dt><dd>{{ person(task.assignee) }}</dd>
         <dt>Reviewer</dt><dd>{{ person(task.reviewer) if task.reviewer else '—' }}</dd>
+        {% if task.partner %}<dt>Partner</dt><dd>{{ person(task.partner) }}</dd>{% endif %}
+        {% if task.vat_due %}<dt>VAT201 due</dt><dd>{{ task.vat_due_date|d }}</dd>{% endif %}
         <dt>Due date</dt><dd>{{ due(task) }}{% if task.due_date and not task.is_overdue(today) %} <span class="muted">({{ task.due_date|d }})</span>{% endif %}</dd>
         <dt>Priority</dt><dd>{{ task.priority|capitalize }}</dd>
         <dt>Month</dt><dd>{{ period_label(task.period) }}</dd>
