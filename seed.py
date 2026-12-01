@@ -355,6 +355,10 @@ def seed_demo(today):
                 c.wages_frequency, c.wages_weekday, c.wages_anchor = "biweekly", 4, date(2026, 1, 9)
         wanted = [books, payroll, "Annual Financials", "Tax", "Secretarial"]
         added = set()
+        acc_trainee = rnd.choice(by_div["Accounting"]["staff"])
+        acc_manager = by_div["Accounting"]["manager"]
+        # payroll: mostly the same trainee as accounting, some go to the payroll trainee; accounting manager reviews
+        pay_trainee = acc_trainee if rnd.random() < 0.7 else rnd.choice(by_div["Payroll"]["staff"])
         for sv in Service.query.filter(Service.name.in_([w for w in wanted if w])).all():
             db.session.add(ClientSubscription(client_id=c.id, service_id=sv.id))
             for tpl in sv.templates:
@@ -363,9 +367,14 @@ def seed_demo(today):
                 added.add(tpl.id)
                 team = by_div[tpl.division.name]
                 freq = "monthly"
+                assignee, reviewer = rnd.choice(team["staff"]), team["manager"]
+                if tpl.division.name == "Accounting":
+                    assignee, reviewer = acc_trainee, acc_manager
+                elif tpl.division.name == "Payroll":
+                    assignee, reviewer = pay_trainee, acc_manager
                 db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
-                                             assignee_id=rnd.choice(team["staff"]).id,
-                                             reviewer_id=team["manager"].id if team["manager"] else None))
+                                             assignee_id=assignee.id,
+                                             reviewer_id=reviewer.id if (reviewer and tpl.requires_review) else None))
         clients.append(c)
     db.session.commit()
 

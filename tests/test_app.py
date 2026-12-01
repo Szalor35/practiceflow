@@ -598,7 +598,11 @@ def test_payroll_trainee_defaults_to_accounting_trainee(app):
         db.session.add(cl); db.session.commit()
         cid, acc_id, pay_id = cl.id, acc.id, pay.id
     m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    thandi = None
+    with app.app_context():
+        thandi = User.query.filter_by(email="thandi.mokoena@example.com").first().id
     data = {"csrf_token": "tok", f"service_{acc_id}": "on", f"assignee_{acc_id}_{acc_t}": aisha,
+            f"reviewer_{acc_id}_{acc_t}": thandi,
             f"service_{pay_id}": "on", "pay_salaries": "on", "salary_pay_day": "25",
             "wages_frequency": "weekly", "wages_weekday": "4",
             # wages go to a different trainee; everything else left unallocated
@@ -609,3 +613,6 @@ def test_payroll_trainee_defaults_to_accounting_trainee(app):
         assert alloc["Monthly accounting"] == aisha
         assert alloc["Salaries pay run"] == aisha and alloc["EMP201 submission & payment"] == aisha
         assert alloc["Wages pay run"] == lerato
+        mgr = {s.template.name: s.reviewer_id for s in ClientService.query.filter_by(client_id=cid, active=True)}
+        assert mgr["Salaries pay run"] == thandi and mgr["Wages pay run"] == thandi   # accounting manager runs payroll
+        assert mgr["EMP201 submission & payment"] is None                            # EMP201 has no review stage

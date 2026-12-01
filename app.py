@@ -1085,9 +1085,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                          and g.user.id in (services[tp.id].assignee_id, services[tp.id].reviewer_id)]
         catalogue = Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name).all()
         subscribed = {s.service_id for s in c.subscriptions if s.active}
-        books_trainee = next((services[t.id].assignee for sv in catalogue if sv.exclusive_group == "books"
-                              and sv.id in subscribed for t in sv.templates
-                              if services.get(t.id) and services[t.id].active and services[t.id].assignee), None)
+        books_jobs = [services[t.id] for sv in catalogue if sv.exclusive_group == "books" and sv.id in subscribed
+                      for t in sv.templates if services.get(t.id) and services[t.id].active]
+        books_trainee = next((s.assignee for s in books_jobs if s.assignee), None)
+        books_manager = next((s.reviewer for s in books_jobs if s.reviewer), None)
         in_services = {tpl.id for sv in catalogue for tpl in sv.templates}
         extras = [tp for tp in templates if tp.id not in in_services]
         history = (scope_tasks(Task.query.filter_by(client_id=c.id), g.user) if g.user.is_trainee
@@ -1095,6 +1096,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             Task.period.desc(), Task.due_date).limit(200).all()
         return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
                                catalogue=catalogue, subscribed=subscribed, extras=extras, books_trainee=books_trainee,
+                               books_manager=books_manager,
                                users=User.query.filter_by(active=True).order_by(User.name).all())
 
     @app.route("/clients/<int:client_id>/services", methods=["POST"])
@@ -1148,14 +1150,18 @@ def create_app(test_config: dict | None = None) -> Flask:
                     key = f"{sv.id}_{tpl.id}"
                     wanted[tpl.id] = (int_or_none(f.get(f"assignee_{key}")), int_or_none(f.get(f"reviewer_{key}")),
                                       f.get(f"freq_{key}"))
-        books_trainee = next((wanted[t.id][0] for sv in chosen if sv.exclusive_group == "books"
-                              for t in sv.templates if t.id in wanted and wanted[t.id][0]), None)
-        if books_trainee:
-            for sv in chosen:
-                if sv.exclusive_group == "payroll":
-                    for t in sv.templates:
-                        if t.id in wanted and not wanted[t.id][0]:
-                            wanted[t.id] = (books_trainee,) + wanted[t.id][1:]
+        # Payroll is normally done by the client's accounting trainee and reviewed by the accounting manager:
+        # payroll jobs left empty take those people.
+        books = [(wanted[t.id][0], wanted[t.id][1]) for sv in chosen if sv.exclusive_group == "books"
+                 for t in sv.templates if t.id in wanted]
+        books_trainee = next((a for a, _ in books if a), None)
+        books_manager = next((r for _, r in books if r), None)
+        for sv in chosen:
+            if sv.exclusive_group == "payroll":
+                for t in sv.templates:
+                    if t.id in wanted:
+                        a, r, fq = wanted[t.id]
+                        wanted[t.id] = (a or books_trainee, r or (books_manager if t.requires_review else None), fq)
         in_services = {tpl.id for sv in services for tpl in sv.templates}
         for tpl in TaskTemplate.query.filter_by(active=True).all():
             if tpl.id not in in_services and f.get(f"extra_{tpl.id}") == "on":
