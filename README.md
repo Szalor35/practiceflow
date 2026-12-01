@@ -68,6 +68,23 @@ Stages go in order and none can be skipped. Each stage has its own comments, and
 **Who sees what:** trainees see only their own jobs on the workflow boards. Managers, partners and admins see everything, plus an *Outstanding by trainee* summary.
 You edit stages and checklists under *Recurring tasks*.
 
+## The Payroll workflow
+
+Payroll is a service of its own, so a client can have payroll without accounting, or the other way round.
+When you tick **Payroll** on a client, you set:
+- **Monthly salaries** and the pay day (for example the 25th), and/or
+- **Wages**: weekly or bi-weekly, the pay weekday, and for bi-weekly one known pay date.
+
+**Every pay run is its own job, due on its pay date.** A weekly-wage client gets 4–5 wage jobs a month and a salaried client gets 1. The stages are:
+
+1. Monthly changes requested from the client (salaries), or hours / amounts requested (wages) *(client)*
+2. Received → Payroll processed
+3. **Payroll review**: a manager or partner approves it, or sends it back with review notes (the same loop as Accounting)
+4. Sent to client for approval *(client)* → **Pay run created & loaded** → Complete
+
+**EMP201** is one job per client per month covering all that month's pay runs: prepared → submitted on eFiling → loaded / paid. It is due on the **7th of the following month**.
+EMP501 interim and annual reconciliations have their own stages, including a manager review.
+
 ## Email reminders (2 days before each deadline)
 
 Each trainee gets **one email listing their unfinished jobs**, sent two days before the deadline, or on the Friday before if that day falls on a weekend.

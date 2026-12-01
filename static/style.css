@@ -344,3 +344,10 @@ dl.props dd { margin: 0; }
 .view-switch label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; opacity: .6; }
 .view-switch select { background: rgba(255,255,255,.08); color: #fff; border-color: rgba(255,255,255,.15); width: 100%; }
 .view-switch select option { color: #191919; }
+
+/* ---------- payroll set-up on the client page ---------- */
+.pay-setup { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+.pay-row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.pay-row .inline { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.pay-row input[type=number] { width: 64px; }
+.pay-row [hidden] { display: none; }

@@ -32,6 +32,8 @@ FREQUENCIES = [
     ("ye_offset", "Months after client's year-end"),
     ("anniversary", "Months after company registration anniversary"),
     ("vat", "In the client's VAT months (due on the SARS eFiling deadline)"),
+    ("salaries", "Monthly salaries pay run (due on the client's salary pay day)"),
+    ("wages", "Wages pay runs (each weekly / bi-weekly pay day of the client)"),
 ]
 
 BOARD_TYPES = [
@@ -123,6 +125,48 @@ def vat_due_date(year: int, month: int) -> date:
     while d.weekday() >= 5:
         d = d.replace(day=d.day - 1)
     return d
+
+
+# --------------------------------------------------------------------------- payroll
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+WAGES_FREQUENCIES = [("", "No wages"), ("weekly", "Weekly wages"), ("biweekly", "Bi-weekly (fortnightly) wages")]
+
+
+def business_day_on_or_before(d: date) -> date:
+    while d.weekday() >= 5:
+        d = d.fromordinal(d.toordinal() - 1)
+    return d
+
+
+def pay_runs(client, kind: str, year: int, month: int) -> list[tuple[str, date, str]]:
+    """The client's pay runs of `kind` ("salaries" / "wages") paid in this month: (run_key, pay date, label)."""
+    last = calendar.monthrange(year, month)[1]
+    if kind == "salaries":
+        if not client.pay_salaries:
+            return []
+        day = min(max(client.salary_pay_day or 25, 1), last)
+        return [("salaries", date(year, month, day), "Monthly salaries")]
+    if kind == "wages" and client.wages_frequency in ("weekly", "biweekly"):
+        wd = 4 if client.wages_weekday is None else client.wages_weekday
+        days = [date(year, month, d) for d in range(1, last + 1) if date(year, month, d).weekday() == wd]
+        if client.wages_frequency == "biweekly":
+            anchor = client.wages_anchor
+            if anchor is None:
+                return []
+            days = [d for d in days if (d - anchor).days % 14 == 0]
+        label = "Weekly wages" if client.wages_frequency == "weekly" else "Bi-weekly wages"
+        return [(f"wages-{d.isoformat()}", d, label) for d in days]
+    return []
+
+
+def payroll_summary(client) -> str:
+    parts = []
+    if client.pay_salaries:
+        parts.append(f"Monthly salaries (pay day {client.salary_pay_day or 25})")
+    if client.wages_frequency:
+        wd = WEEKDAYS[4 if client.wages_weekday is None else client.wages_weekday]
+        parts.append(("Weekly" if client.wages_frequency == "weekly" else "Bi-weekly") + f" wages ({wd}s)")
+    return " + ".join(parts) or "Not set up"
 
 
 # Per-client override of how often a monthly service is done; anchored to the client's year-end.
@@ -246,6 +290,12 @@ class Client(db.Model):
     year_end_month = db.Column(db.Integer, default=2)  # 1-12
     anniversary_month = db.Column(db.Integer)  # CIPC registration anniversary month, 1-12
     vat_category = db.Column(db.String(1), default="")  # SARS VAT category A-E, "" = not registered
+    # payroll set-up
+    pay_salaries = db.Column(db.Boolean, default=False)  # monthly salaried staff
+    salary_pay_day = db.Column(db.Integer)  # day of the month salaries are paid, e.g. 25
+    wages_frequency = db.Column(db.String(10), default="")  # "", "weekly" or "biweekly"
+    wages_weekday = db.Column(db.Integer)  # 0 = Monday ... 4 = Friday
+    wages_anchor = db.Column(db.Date)  # a known bi-weekly pay date, to know which weeks are pay weeks
     deadline_day = db.Column(db.Integer)  # firm's monthly deadline for this client: 15 or 25
     contact_name = db.Column(db.String(255), default="")
     contact_email = db.Column(db.String(255), default="")
@@ -293,7 +343,7 @@ class TaskTemplate(db.Model):
     def default_show_on_board(frequency: str, months: str | None) -> bool:
         """Month-end work (monthly, or at least every second month like VAT) goes on the board;
         year-end and once/twice-a-year work (AFS, CIPC, ITR14, provisional tax, EMP501) does not."""
-        if frequency == "monthly":
+        if frequency in ("monthly", "salaries", "wages"):
             return True
         if frequency == "months":
             return len(parse_int_list(months)) >= 6
@@ -310,6 +360,8 @@ class TaskTemplate(db.Model):
             return month in parse_int_list(self.months)
         if self.frequency == "vat":
             return vat_due_in(client, month)
+        if self.frequency in ("salaries", "wages"):
+            return bool(pay_runs(client, self.frequency, year, month))
         if self.frequency in ("ye_offset", "anniversary"):
             ye = client.year_end_month or 2 if self.frequency == "ye_offset" else client.anniversary_month
             if not ye:
@@ -344,6 +396,8 @@ class TaskTemplate(db.Model):
             + ", ".join(str(m) for m in parse_int_list(self.months))
             + " months",
             "vat": "Client's VAT months",
+            "salaries": "Every monthly salary pay date",
+            "wages": "Every weekly / bi-weekly wage pay date",
             "anniversary": "Registration anniversary + "
             + ", ".join(str(m) for m in parse_int_list(self.months))
             + " months",
@@ -351,7 +405,9 @@ class TaskTemplate(db.Model):
         due = f"due day {self.due_day}"
         if self.due_month_offset:
             due += f" of month +{self.due_month_offset}"
-        if self.frequency == "vat":
+        if self.frequency in ("salaries", "wages"):
+            due = "due on the pay date"
+        elif self.frequency == "vat":
             due = "due last business day of the following month"
         elif self.use_client_deadline:
             due = "due on the client's 15th / 25th deadline"
@@ -389,6 +445,8 @@ class Task(db.Model):
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     status = db.Column(db.String(30), nullable=False, default="not_started", index=True)
     stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
+    run_key = db.Column(db.String(30), nullable=False, default="")  # pay runs: one job per pay date
+    pay_date = db.Column(db.Date)
     returned = db.Column(db.Boolean, default=False)  # sent back to the trainee with review notes
     vat_due = db.Column(db.Boolean, default=False)  # a VAT return falls due in this period
     vat_due_date = db.Column(db.Date)
@@ -419,7 +477,7 @@ class Task(db.Model):
         order_by="desc(TaskUpdate.created_at)",
     )
 
-    __table_args__ = (db.UniqueConstraint("service_id", "period", name="uq_service_period"),)
+    __table_args__ = (db.UniqueConstraint("service_id", "period", "run_key", name="uq_service_period_run"),)
 
     @property
     def status_label(self):

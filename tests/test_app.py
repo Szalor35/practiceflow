@@ -52,8 +52,13 @@ def test_csrf_required(app):
 
 def test_preparer_must_send_for_review(app):
     with app.app_context():
-        t = Task.query.join(TaskTemplate).filter(TaskTemplate.requires_review.is_(True), TaskTemplate.stages == "",
-                                                 Task.status == "in_progress").first()
+        # a one-off task (no stages) with a reviewer: the preparer can't complete it themselves
+        from models import User, Division
+        prep = User.query.filter_by(email="pieter.van.wyk@example.com").first()
+        rev = User.query.filter_by(email="thandi.mokoena@example.com").first()
+        t = Task(title="Ad-hoc SARS query", period="2026-12", division_id=Division.query.first().id,
+                 assignee_id=prep.id, reviewer_id=rev.id, status="in_progress")
+        db.session.add(t); db.session.commit()
         tid, email = t.id, t.assignee.email
         assert not t.assignee.is_manager
     c = app.test_client(); login(c, email)
@@ -95,7 +100,7 @@ def test_board_hides_year_end_work(app):
     with app.app_context():
         board_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=True)}
         hidden_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=False)}
-    assert {"Monthly accounting", "Payroll run", "EMP201 submission & payment"} <= board_names
+    assert {"Monthly accounting", "Salaries pay run", "Wages pay run", "EMP201 submission & payment"} <= board_names
     assert {"Annual financial statements", "CIPC annual return", "Income tax return (ITR14 / ITR12)",
             "Provisional tax (IRP6)", "EMP501 interim reconciliation"} <= hidden_names
     c = app.test_client(); login(c, "thandi.mokoena@example.com")
@@ -316,7 +321,8 @@ def test_workflow_pages(app):
     assert "Provisional tax (IRP6)" in html and "Income tax return" in html
     assert c.get(f"/workflows/{divs['Secretarial']}").status_code == 200
     assert c.get(f"/workflows/{divs['Accounting']}").status_code == 200
-    assert c.get(f"/workflows/{divs['Payroll']}").status_code == 302  # monthly -> month-end board
+    html = c.get(f"/workflows/{divs['Payroll']}").get_data(as_text=True)      # payroll is now a stage board
+    assert "Salaries pay run" in html and "Wages pay run" in html and "EMP201 submission &amp; payment" in html
 
 
 def test_trainee_sees_only_allocated_work(app):
@@ -441,7 +447,7 @@ def test_services_and_standalone_vat_emp(app):
         assert v.vat_due and v.due_date.isoformat() == "2027-04-30" and v.stage_defs[0]["kind"] == "client"
         e = apr["EMP201 submission (EMP only)"]
         assert e.due_date.isoformat() == "2027-05-07" and e.assignee_id == ids["tr"]
-        assert "Monthly accounting" not in mar and "Payroll run" not in mar
+        assert "Monthly accounting" not in mar and not any(k.startswith("Monthly salaries") for k in mar)
     page = m.get(f"/clients/{ids['cid']}").get_data(as_text=True)
     assert "VAT submissions only" in page and "Save services" in page
 
@@ -493,3 +499,88 @@ def test_every_manager_can_view_a_department(app):
     assert len(rows) == n_acc and all(r.split(",")[5] == "Accounting" for r in rows)
     c.post("/view", data={"csrf_token": "tok", "view": "dept:abc", "next": "/"})       # junk is ignored
     assert len(c.get("/tasks/export.csv?period=all").get_data(as_text=True).strip().splitlines()[1:]) == n_acc
+
+
+
+def test_pay_runs_per_frequency():
+    from datetime import date
+    from types import SimpleNamespace as C
+    from models import pay_runs
+    weekly = C(pay_salaries=False, salary_pay_day=None, wages_frequency="weekly", wages_weekday=4, wages_anchor=None)
+    assert [d.day for _, d, _ in pay_runs(weekly, "wages", 2027, 3)] == [5, 12, 19, 26]          # Fridays in Mar 2027
+    bi = C(pay_salaries=True, salary_pay_day=25, wages_frequency="biweekly", wages_weekday=4, wages_anchor=date(2027, 1, 8))
+    assert [d.day for _, d, _ in pay_runs(bi, "wages", 2027, 3)] == [5, 19]                      # every 2nd Friday
+    assert [d for _, d, _ in pay_runs(bi, "salaries", 2027, 3)] == [date(2027, 3, 25)]
+    assert pay_runs(weekly, "salaries", 2027, 3) == []
+
+
+def test_payroll_setup_and_review_loop(app):
+    """Set up payroll (salaries + weekly wages) without accounting; pay runs + EMP201 generated; review loop."""
+    from models import Client, Service, User
+    from services import generate_tasks_for_period
+    with app.app_context():
+        payroll = Service.query.filter_by(name="Payroll").one()
+        tpls = {t.name: t.id for t in payroll.templates}
+        lerato = User.query.filter_by(email="lerato.nkosi@example.com").first().id
+        sipho = User.query.filter_by(email="sipho.dlamini@example.com").first().id
+        cl = Client(name="Wages Co", code="WAGES", year_end_month=2, deadline_day=25, active=True)
+        db.session.add(cl); db.session.commit()
+        cid, sid = cl.id, payroll.id
+    m = app.test_client(); login(m, "sipho.dlamini@example.com")
+    base = {"csrf_token": "tok", f"service_{sid}": "on"}
+    for name, tid in tpls.items():
+        base[f"assignee_{sid}_{tid}"] = lerato
+        base[f"reviewer_{sid}_{tid}"] = sipho
+    # neither salaries nor wages -> refused
+    m.post(f"/clients/{cid}/services", data=dict(base))
+    with app.app_context():
+        assert not db.session.get(Client, cid).services
+    m.post(f"/clients/{cid}/services", data=dict(base, pay_salaries="on", salary_pay_day="25",
+                                                 wages_frequency="weekly", wages_weekday="4"))
+    with app.app_context():
+        cl = db.session.get(Client, cid)
+        assert cl.pay_salaries and cl.wages_frequency == "weekly"
+        assert {s.name for s in cl.active_services} == {"Payroll"}            # payroll without accounting
+        made = generate_tasks_for_period("2027-03", service_ids=[s.id for s in cl.services if s.active])
+        jobs = Task.query.filter_by(client_id=cid, period="2027-03").all()
+        titles = sorted(t.title for t in jobs)
+        assert titles == ["EMP201 submission & payment", "Monthly salaries – pay 25 Mar",
+                          "Weekly wages – pay 05 Mar", "Weekly wages – pay 12 Mar",
+                          "Weekly wages – pay 19 Mar", "Weekly wages – pay 26 Mar"]
+        emp = next(t for t in jobs if t.title.startswith("EMP201"))
+        assert emp.due_date.isoformat() == "2027-04-07" and emp.stage_defs[-1]["name"] == "Complete"
+        assert generate_tasks_for_period("2027-03", service_ids=[s.id for s in cl.services if s.active]) == 0
+        sal = next(t for t in jobs if t.title.startswith("Monthly salaries"))
+        assert sal.due_date.isoformat() == "2027-03-25" and sal.stage_defs[0]["kind"] == "client"
+        wage = next(t for t in jobs if t.title.endswith("05 Mar"))
+        assert wage.stage_defs[0]["name"].startswith("Hours")
+        tid = sal.id
+    tc = app.test_client(); login(tc, "lerato.nkosi@example.com")
+    pc = app.test_client(); login(pc, "riaan.venter@example.com")
+    act = lambda c, **d: c.post(f"/tasks/{tid}/action", data=dict(d, csrf_token="tok"))
+    act(tc, action="start")
+    act(tc, action="complete", comment="x")     # blocked: request e-mail not ticked yet
+    with app.app_context():
+        assert db.session.get(Task, tid).stage == "Monthly changes requested from client"
+        t = db.session.get(Task, tid)
+        for c_ in (items := t.checklist):
+            c_["done"] = True
+        t.checklist = items; db.session.commit()
+    act(tc, action="complete", comment="Changes emailed by client")
+    act(tc, action="complete")                  # changes received -> processed
+    act(tc, action="complete")                  # processed -> review
+    with app.app_context():
+        assert db.session.get(Task, tid).stage == "Payroll review"
+    act(m, action="send_back", notes="Overtime for J. Smith missing")
+    with app.app_context():
+        nid = db.session.get(Task, tid).open_review_notes[0].id
+    act(tc, action="clear_note", note_id=nid, comment="Overtime added")
+    act(tc, action="resubmit")
+    act(pc, action="approve", comment="Partner approved")       # a partner may also approve the payroll review
+    with app.app_context():
+        assert db.session.get(Task, tid).stage == "Sent to client for approval"
+    act(tc, action="complete", comment="Client approved")
+    act(tc, action="complete")
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        assert t.stage == "Complete" and t.status == "completed"

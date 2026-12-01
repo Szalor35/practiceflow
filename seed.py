@@ -6,7 +6,7 @@ calendar and adjust in the app under "Recurring tasks".
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from models import (
     Client,
@@ -34,10 +34,50 @@ REVIEW_NOTE_SAMPLES = [
     "Debtors age analysis: follow up 120+ day balances and consider a provision.",
 ]
 
+PAYRUN_REVIEW_TAIL = (
+    "Payroll review | review\n"
+    "Sent to client for approval | client\n"
+    "Pay run created & loaded\n"
+    "  - Payslips issued to employees\n"
+    "  - Net pay loaded for payment on the bank\n"
+    "Complete")
+PAYRUN_SALARIES_STAGES = (
+    "Monthly changes requested from client | client\n"
+    "  - Email sent asking for new employees, terminations, increases, leave and deductions\n"
+    "Changes received\n"
+    "Payroll processed\n"
+    "  - Changes and leave captured\n"
+    "  - Payroll reports printed for review\n" + PAYRUN_REVIEW_TAIL)
+PAYRUN_WAGES_STAGES = (
+    "Hours / amounts requested from client | client\n"
+    "  - Timesheets, hours worked or amounts requested for this pay period\n"
+    "Hours / amounts received\n"
+    "Payroll processed\n"
+    "  - Hours and amounts captured\n"
+    "  - Payroll reports printed for review\n" + PAYRUN_REVIEW_TAIL)
+EMP201_STAGES = (
+    "EMP201 prepared\n"
+    "  - All pay runs for the month finalised\n"
+    "  - PAYE, UIF and SDL agreed to the payroll reports\n"
+    "EMP201 submitted on eFiling\n"
+    "  - EMP201 submitted\n"
+    "  - PRN and amount sent to the client\n"
+    "Payment loaded / paid by the 7th\n"
+    "  - Payment made / loaded with the correct PRN\n"
+    "  - Payment confirmed on the SARS statement of account\n"
+    "Complete")
+EMP501_STAGES = (
+    "Reconciliation prepared\n"
+    "  - IRP5 / IT3(a) certificates reconciled to EMP201s and payments\n"
+    "Manager review | review\n"
+    "Submitted via e@syFile\n"
+    "Certificates issued to employees\n"
+    "Complete")
+
 # name, description, board type
 DIVISIONS = [
     ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "pipeline"),
-    ("Payroll", "Payroll runs, EMP201 and EMP501 reconciliations", "monthly"),
+    ("Payroll", "Salary and wage pay runs, EMP201 and EMP501 reconciliations", "pipeline"),
     ("Annual Financials", "Annual financial statements, from year-end info request to signed AFS", "pipeline"),
     ("Taxation", "Annual income tax returns and provisional tax", "pipeline"),
     ("Secretarial", "CIPC annual returns and beneficial ownership", "pipeline"),
@@ -89,15 +129,13 @@ TEMPLATES = [
      "  - Payment / refund confirmed on the SARS statement of account\n"
      "  - Client informed\n"
      "Complete"),
-    # ---- Payroll (monthly)
-    ("Payroll run", "Payroll", "monthly", "", 25, 0, True,
-     "Changes & leave captured\nPayroll reviewed\nPayslips issued\nEFT file / payments released", ""),
-    ("EMP201 submission & payment", "Payroll", "monthly", "", 7, 1, True,
-     "EMP201 prepared\nSubmitted on eFiling\nPayment made with correct PRN\nProof filed", ""),
-    ("EMP501 interim reconciliation", "Payroll", "months", "8", 31, 2, True,
-     "IRP5/IT3(a) reconciled\nSubmitted via e@syFile\nDifferences resolved", ""),
-    ("EMP501 annual reconciliation", "Payroll", "months", "2", 31, 3, True,
-     "IRP5/IT3(a) certificates generated\nSubmitted via e@syFile\nCertificates issued to employees", ""),
+    # ---- Payroll: one job per pay run, due on the pay date
+    ("Salaries pay run", "Payroll", "salaries", "", 25, 0, True, "", PAYRUN_SALARIES_STAGES),
+    ("Wages pay run", "Payroll", "wages", "", 25, 0, True, "", PAYRUN_WAGES_STAGES),
+    # ---- Payroll: one EMP201 per client per month, due the 7th of the following month
+    ("EMP201 submission & payment", "Payroll", "monthly", "", 7, 1, False, "", EMP201_STAGES),
+    ("EMP501 interim reconciliation", "Payroll", "months", "8", 31, 2, True, "", EMP501_STAGES),
+    ("EMP501 annual reconciliation", "Payroll", "months", "2", 31, 3, True, "", EMP501_STAGES),
     # ---- Payroll: standalone EMP201 submissions (client runs their own payroll)
     ("EMP201 submission (EMP only)", "Payroll", "monthly", "", 7, 1, True, "",
      "Payroll info requested | client\n"
@@ -136,8 +174,9 @@ SERVICES = [
      ["Monthly accounting"]),
     ("VAT submissions only", "Client keeps their own books – we prepare and submit VAT201 in their VAT months", "books",
      ["VAT201 submission (VAT only)"]),
-    ("Payroll", "Monthly payroll run, EMP201 and EMP501 reconciliations", "payroll",
-     ["Payroll run", "EMP201 submission & payment", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
+    ("Payroll", "Salary and/or wage pay runs, EMP201 and EMP501 reconciliations", "payroll",
+     ["Salaries pay run", "Wages pay run", "EMP201 submission & payment", "EMP501 interim reconciliation",
+      "EMP501 annual reconciliation"]),
     ("EMP submissions only", "Client runs their own payroll – we submit EMP201 monthly and the EMP501 reconciliations",
      "payroll", ["EMP201 submission (EMP only)", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
     ("Annual Financials", "Annual financial statements", "", ["Annual financial statements"]),
@@ -178,6 +217,41 @@ def backfill_subscriptions():
                 db.session.add(ClientSubscription(client_id=client.id, service_id=sv.id, active=True))
             if sv.exclusive_group:
                 taken_groups.add(sv.exclusive_group)
+    db.session.commit()
+
+
+def upgrade_payroll():
+    """Older databases had a single stage-less 'Payroll run'. Move them to salary / wage pay runs."""
+    old = TaskTemplate.query.filter_by(name="Payroll run", active=True).first()
+    if not old:
+        return
+    by_name = {t.name: t for t in TaskTemplate.query.all()}
+    for name, stages in (("EMP201 submission & payment", EMP201_STAGES), ("EMP501 interim reconciliation", EMP501_STAGES),
+                         ("EMP501 annual reconciliation", EMP501_STAGES)):
+        t = by_name.get(name)
+        if t and not t.stages:
+            t.stages, t.checklist = stages, ""
+            if name.startswith("EMP201"):
+                t.requires_review = False
+    div = Division.query.filter_by(name="Payroll").first()
+    if div:
+        div.board_type = "pipeline"
+    for name in ("Salaries pay run", "Wages pay run"):
+        if by_name.get(name):
+            by_name[name].show_on_board = True
+    sal = by_name.get("Salaries pay run")
+    for cs in ClientService.query.filter_by(template_id=old.id, active=True).all():
+        client = cs.client
+        client.pay_salaries = True
+        client.salary_pay_day = client.salary_pay_day or 25
+        if sal and not ClientService.query.filter_by(client_id=client.id, template_id=sal.id).first():
+            db.session.add(ClientService(client_id=client.id, template_id=sal.id, assignee_id=cs.assignee_id,
+                                         reviewer_id=cs.reviewer_id))
+        cs.active = False
+    for sv in Service.query.all():
+        if old in sv.templates:
+            sv.templates.remove(old)
+    old.active = False
     db.session.commit()
 
 
@@ -271,6 +345,14 @@ def seed_demo(today):
         payroll = None if i % 3 == 2 else ("EMP submissions only" if i in (4, 10) else "Payroll")
         if books == "VAT submissions only" and not c.vat_category:
             c.vat_category = "B"
+        if payroll == "Payroll":
+            # most pay monthly salaries; some also (or only) pay weekly or bi-weekly wages
+            c.pay_salaries = i not in (7,)
+            c.salary_pay_day = (25, 25, 28, 25, 20)[i % 5]
+            if i in (0, 7, 12):
+                c.wages_frequency, c.wages_weekday = "weekly", 4
+            elif i in (6, 13):
+                c.wages_frequency, c.wages_weekday, c.wages_anchor = "biweekly", 4, date(2026, 1, 9)
         wanted = [books, payroll, "Annual Financials", "Tax", "Secretarial"]
         added = set()
         for sv in Service.query.filter(Service.name.in_([w for w in wanted if w])).all():

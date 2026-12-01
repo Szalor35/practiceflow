@@ -27,6 +27,8 @@ from models import (
     period_str,
     vat_due_date,
     vat_due_in,
+    business_day_on_or_before,
+    pay_runs,
 )
 
 
@@ -46,39 +48,53 @@ def generate_tasks_for_period(period: str, run_by: User | None = None, service_i
     if service_ids is not None:
         q = q.filter(ClientService.id.in_(service_ids))
     existing = {
-        sid
-        for (sid,) in db.session.query(Task.service_id).filter(Task.period == period, Task.service_id.isnot(None))
+        (sid, rk)
+        for (sid, rk) in db.session.query(Task.service_id, Task.run_key).filter(
+            Task.period == period, Task.service_id.isnot(None))
     }
     created = 0
     for svc in q.all():
-        if svc.id in existing:
-            continue
         tpl, client = svc.template, svc.client
         if not tpl.applies_to(year, month, client, svc.frequency):
             continue
-        vat = (tpl.has_vat_stages or tpl.frequency == "vat") and vat_due_in(client, month)
-        task = Task(
-            title=tpl.name,
-            period=period,
-            client_id=client.id,
-            template_id=tpl.id,
-            service_id=svc.id,
-            division_id=tpl.division_id,
-            assignee_id=svc.assignee_id,
-            reviewer_id=svc.reviewer_id if tpl.requires_review else None,
-            due_date=tpl.due_date_for(year, month, client),
-            status="not_started",
-            vat_due=vat,
-            vat_due_date=vat_due_date(year, month) if vat else None,
-            partner_id=client.partner_id if any(s["kind"] == "partner" for s in tpl.stage_defs) else None,
-        )
-        task.checklist = build_checklist(tpl, vat)
-        db.session.add(task)
-        created += 1
+        if tpl.frequency in ("salaries", "wages"):
+            runs = pay_runs(client, tpl.frequency, year, month)  # one job per pay date
+        else:
+            runs = [("", None, None)]
+        for run_key, pay_date, run_label in runs:
+            if (svc.id, run_key) in existing:
+                continue
+            created += _create_task(svc, tpl, client, period, year, month, run_key, pay_date, run_label)
     if service_ids is None:
         db.session.add(GenerationLog(period=period, created_count=created, run_by_id=run_by.id if run_by else None))
     db.session.commit()
     return created
+
+
+def _create_task(svc, tpl, client, period, year, month, run_key, pay_date, run_label) -> int:
+    vat = (tpl.has_vat_stages or tpl.frequency == "vat") and vat_due_in(client, month)
+    title = tpl.name if not pay_date else f"{run_label} – pay {pay_date:%d %b}"
+    due = business_day_on_or_before(pay_date) if pay_date else tpl.due_date_for(year, month, client)
+    task = Task(
+        title=title,
+        run_key=run_key,
+        pay_date=pay_date,
+        period=period,
+        client_id=client.id,
+        template_id=tpl.id,
+        service_id=svc.id,
+        division_id=tpl.division_id,
+        assignee_id=svc.assignee_id,
+        reviewer_id=svc.reviewer_id if tpl.requires_review else None,
+        due_date=due,
+        status="not_started",
+        vat_due=vat,
+        vat_due_date=vat_due_date(year, month) if vat else None,
+        partner_id=client.partner_id if any(s["kind"] == "partner" for s in tpl.stage_defs) else None,
+    )
+    task.checklist = build_checklist(tpl, vat)
+    db.session.add(task)
+    return 1
 
 
 def build_checklist(tpl: TaskTemplate, vat_due: bool) -> list[dict]:

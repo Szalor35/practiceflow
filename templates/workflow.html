@@ -67,7 +67,7 @@
     {% for t in col.tasks %}
       <article class="kcard {{ 'is-overdue' if t.is_overdue(today) }}">
         <a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
-        <div class="cell-sub">{{ period_label(t.period) }}{% if t.client and t.client.deadline_day %} · {{ t.client.deadline_day }}th deadline{% endif %}</div>
+        <div class="cell-sub">{% if t.pay_date %}{{ t.title.split(' – ')[0] }} · pays {{ t.pay_date|d }}{% else %}{{ period_label(t.period) }}{% if t.client and t.client.deadline_day and t.template and t.template.use_client_deadline %} · {{ t.client.deadline_day }}th deadline{% endif %}{% endif %}</div>
         <div class="kbadges">
           {% if t.returned %}<span class="badge overdue">↩ {{ t.open_review_notes|length }} review note{{ 's' if t.open_review_notes|length != 1 }}</span>{% endif %}
           {% if t.vat_due %}<span class="tag" title="VAT201 due {{ t.vat_due_date|d }}">VAT · {{ t.vat_due_date|dshort }}</span>{% endif %}

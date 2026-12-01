@@ -15,7 +15,7 @@
   <div class="stack">
     {% set can_edit = g.user.is_manager %}
     {% macro people_selects(prefix, tpl, s) -%}
-      <td class="small muted">{% if tpl.frequency == 'monthly' %}Monthly{% if tpl.has_vat_stages %}{% if client.vat_category %} · VAT {{ VAT_SHORT[client.vat_category] }}{% else %} · no VAT{% endif %}{% endif %}{% elif tpl.frequency == 'vat' %}{{ VAT_SHORT[client.vat_category or ''] }}{% else %}{{ tpl.schedule_text.split(' · ')[0] }}{% endif %}</td>
+      <td class="small muted">{% if tpl.frequency == 'salaries' %}{{ 'Monthly, pay day ' ~ (client.salary_pay_day or 25) if client.pay_salaries else 'Not used' }}{% elif tpl.frequency == 'wages' %}{{ payroll_summary(client).split(' + ')[-1] if client.wages_frequency else 'Not used' }}{% elif tpl.frequency == 'monthly' %}Monthly{% if tpl.has_vat_stages %}{% if client.vat_category %} · VAT {{ VAT_SHORT[client.vat_category] }}{% else %} · no VAT{% endif %}{% endif %}{% elif tpl.frequency == 'vat' %}{{ VAT_SHORT[client.vat_category or ''] }}{% else %}{{ tpl.schedule_text.split(' · ')[0] }}{% endif %}</td>
       <td><select name="assignee_{{ prefix }}" aria-label="Trainee" {{ 'disabled' if not can_edit }}><option value="">Unallocated</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
       <td>{% if tpl.requires_review %}<select name="reviewer_{{ prefix }}" aria-label="Manager" {{ 'disabled' if not can_edit }}><option value="">—</option>{% for u in users if u.is_manager %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td>
     {%- endmacro %}
@@ -34,6 +34,20 @@
               <span><b>{{ sv.name }}</b><span class="cell-sub">{{ sv.description }}</span></span>
             </label>
             <div class="svc-jobs">
+              {% if sv.templates|selectattr('frequency', 'in', ['salaries', 'wages'])|list %}
+              <div class="pay-setup">
+                <div class="pay-row">
+                  <label class="check"><input type="checkbox" name="pay_salaries" {{ 'checked' if client.pay_salaries or not client.wages_frequency }} {{ 'disabled' if not can_edit }}> <b>Monthly salaries</b></label>
+                  <label class="inline">paid on day <input type="number" name="salary_pay_day" min="1" max="31" value="{{ client.salary_pay_day or 25 }}" {{ 'disabled' if not can_edit }}> of the month</label>
+                </div>
+                <div class="pay-row">
+                  <label class="inline"><b>Wages</b> <select name="wages_frequency" class="wages-freq" {{ 'disabled' if not can_edit }}>{% for k, l in WAGES_FREQUENCIES %}<option value="{{ k }}" {{ 'selected' if (client.wages_frequency or '') == k }}>{{ l }}</option>{% endfor %}</select></label>
+                  <label class="inline wages-day">paid on <select name="wages_weekday" {{ 'disabled' if not can_edit }}>{% for d in WEEKDAYS[:6] %}<option value="{{ loop.index0 }}" {{ 'selected' if (4 if client.wages_weekday is none else client.wages_weekday) == loop.index0 }}>{{ d }}s</option>{% endfor %}</select></label>
+                  <label class="inline wages-anchor">one pay date <input type="date" name="wages_anchor" value="{{ client.wages_anchor.isoformat() if client.wages_anchor }}" {{ 'disabled' if not can_edit }}></label>
+                </div>
+                <div class="help">Each pay run becomes its own job, due on its pay date. EMP201 is one job per month, due the 7th of the following month.</div>
+              </div>
+              {% endif %}
               <div class="table-wrap"><table>
                 <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th></tr></thead>
                 <tbody>
@@ -78,6 +92,7 @@
       <dl class="props">
         <dt>Deadline</dt><dd>{% if client.deadline_day %}<b>{{ client.deadline_day }}th</b> of each month{% else %}<span class="badge overdue">Not set</span>{% endif %}</dd>
         <dt>VAT</dt><dd>{{ VAT_SHORT[client.vat_category or ''] }}</dd>
+        {% if client.pay_salaries or client.wages_frequency %}<dt>Payroll</dt><dd>{{ payroll_summary(client) }}</dd>{% endif %}
         <dt>Reg. no.</dt><dd>{{ client.registration_number or '—' }}</dd>
         <dt>Tax no.</dt><dd>{{ client.tax_number or '—' }}</dd>
         <dt>VAT no.</dt><dd>{{ client.vat_number or '—' }}</dd>
@@ -92,6 +107,12 @@
 {% endblock %}
 
 {% block scripts %}<script>
+// Wages: show the weekday for weekly/bi-weekly, the anchor date only for bi-weekly.
+document.querySelectorAll('.wages-freq').forEach(sel => {
+  const row = sel.closest('.pay-row');
+  const upd = () => { row.querySelector('.wages-day').hidden = !sel.value; row.querySelector('.wages-anchor').hidden = sel.value !== 'biweekly'; };
+  sel.addEventListener('change', upd); upd();
+});
 // Services in the same group (e.g. Accounting vs VAT submissions only) are mutually exclusive.
 document.querySelectorAll('#services-form .svc-head input[type=checkbox]').forEach(cb => {
   cb.addEventListener('change', () => {

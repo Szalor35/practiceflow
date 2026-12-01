@@ -42,6 +42,9 @@ from models import (
     SERVICE_FREQUENCIES,
     VAT_CATEGORIES,
     VAT_FREQUENCY,
+    WEEKDAYS,
+    WAGES_FREQUENCIES,
+    payroll_summary,
     VAT_SHORT,
     vat_category_from_form,
     ReminderLog,
@@ -104,9 +107,49 @@ def _ensure_services():
     from models import Service
     from seed import backfill_subscriptions, seed_defaults
 
-    if Service.query.count() == 0 and TaskTemplate.query.count() > 0:
-        seed_defaults()  # adds missing jobs (VAT only / EMP only) and the services catalogue
+    if TaskTemplate.query.count() == 0:
+        return  # empty database: `flask seed` sets everything up
+    first_time = Service.query.count() == 0
+    if first_time or not TaskTemplate.query.filter_by(name="Salaries pay run").first():
+        seed_defaults()  # adds any missing default jobs and links them to the services catalogue
+    if first_time:
         backfill_subscriptions()
+    from seed import upgrade_payroll
+    upgrade_payroll()
+
+
+def _migrate_task_unique_key():
+    """Pay runs need several jobs per client per month: the unique key on task changes from
+    (service_id, period) to (service_id, period, run_key)."""
+    from sqlalchemy import inspect, text
+
+    old = [uc for uc in inspect(db.engine).get_unique_constraints("task")
+           if uc["column_names"] == ["service_id", "period"]]
+    if not old:
+        return
+    if db.engine.dialect.name == "sqlite":
+        # SQLite can't drop a constraint: rebuild the table, keeping every row.
+        with db.engine.connect() as conn:
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text("PRAGMA legacy_alter_table=ON"))
+            idx = [r[0] for r in conn.execute(text(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='task' AND name NOT LIKE 'sqlite_%'"))]
+            for name in idx:
+                conn.execute(text(f'DROP INDEX "{name}"'))
+            conn.execute(text("ALTER TABLE task RENAME TO task_old"))
+            Task.__table__.create(conn)
+            cols = [c.name for c in Task.__table__.columns]
+            have = {r[1] for r in conn.execute(text("PRAGMA table_info(task_old)"))}
+            keep = ", ".join(c for c in cols if c in have)
+            conn.execute(text(f"INSERT INTO task ({keep}) SELECT {keep} FROM task_old"))
+            conn.execute(text("DROP TABLE task_old"))
+            conn.execute(text("PRAGMA legacy_alter_table=OFF"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            conn.commit()
+    else:
+        with db.engine.begin() as conn:
+            conn.execute(text(f'ALTER TABLE task DROP CONSTRAINT "{old[0]["name"]}"'))
+            conn.execute(text("ALTER TABLE task ADD CONSTRAINT uq_service_period_run UNIQUE (service_id, period, run_key)"))
 
 
 def _migrate(app):
@@ -129,6 +172,13 @@ def _migrate(app):
         ("task", "vat_due_date", "DATE"),
         ("task", "partner_id", "INTEGER"),
         ("task_update", "stage", "VARCHAR(120)"),
+        ("task", "run_key", "VARCHAR(30) NOT NULL DEFAULT ''"),
+        ("task", "pay_date", "DATE"),
+        ("client", "pay_salaries", "BOOLEAN DEFAULT FALSE"),
+        ("client", "salary_pay_day", "INTEGER"),
+        ("client", "wages_frequency", "VARCHAR(10) DEFAULT ''"),
+        ("client", "wages_weekday", "INTEGER"),
+        ("client", "wages_anchor", "DATE"),
     ]
     insp = inspect(db.engine)
     existing = {t: {c["name"] for c in insp.get_columns(t)} for t in {n[0] for n in new_columns}}
@@ -142,6 +192,7 @@ def _migrate(app):
             for t in TaskTemplate.query.all():
                 t.show_on_board = TaskTemplate.default_show_on_board(t.frequency, t.months)
             db.session.commit()
+    _migrate_task_unique_key()
     # Monthly work is always done every month (only VAT varies), so no per-client frequency any more.
     with db.engine.begin() as conn:
         conn.execute(text("UPDATE client_service SET frequency = 'monthly' "
@@ -318,6 +369,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
             "VAT_CATEGORIES": VAT_CATEGORIES,
             "VAT_FREQUENCY": VAT_FREQUENCY,
+            "WEEKDAYS": WEEKDAYS,
+            "WAGES_FREQUENCIES": WAGES_FREQUENCIES,
+            "payroll_summary": payroll_summary,
             "VAT_SHORT": VAT_SHORT,
             "DEADLINE_DAYS": DEADLINE_DAYS,
             "SERVICE_FREQUENCIES": SERVICE_FREQUENCIES,
@@ -698,7 +752,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             return render_template("workflow.html", division=d, templates=[], tpl=None, columns=[], args=request.args,
                                    users=[], counts={}, summary=[], periods=[], period="", overview=False)
         # the main job first (e.g. Monthly accounting before VAT only)
-        templates.sort(key=lambda tp: (len(tp.services) > 0 and "only" in tp.name.lower(), tp.name))
+        order = {"salaries": 0, "wages": 1, "monthly": 2, "vat": 3, "months": 4, "ye_offset": 5, "anniversary": 6}
+        templates.sort(key=lambda tp: ("only" in tp.name.lower(), order.get(tp.frequency, 9), tp.name))
         tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
         show = request.args.get("show", "open")
         period = request.args.get("period", "")
@@ -1047,6 +1102,24 @@ def create_app(test_config: dict | None = None) -> Flask:
         f = request.form
         services = Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name).all()
         chosen = [sv for sv in services if f.get(f"service_{sv.id}") == "on"]
+        # payroll set-up (salaries and/or weekly / bi-weekly wages)
+        if any(t.frequency in ("salaries", "wages") for sv in chosen for t in sv.templates):
+            c.pay_salaries = f.get("pay_salaries") == "on"
+            c.salary_pay_day = max(1, min(31, int_or_none(f.get("salary_pay_day")) or 25))
+            c.wages_frequency = f.get("wages_frequency") if f.get("wages_frequency") in ("weekly", "biweekly") else ""
+            wd = int_or_none(f.get("wages_weekday"))
+            c.wages_weekday = wd if wd is not None and 0 <= wd <= 6 else 4
+            c.wages_anchor = parse_date(f.get("wages_anchor"))
+            if not c.pay_salaries and not c.wages_frequency:
+                db.session.rollback()
+                flash("Payroll: choose monthly salaries and/or weekly / bi-weekly wages.", "error")
+                return redirect(url_for("client_detail", client_id=c.id))
+            if c.wages_frequency == "biweekly":
+                if not c.wages_anchor:
+                    db.session.rollback()
+                    flash("Bi-weekly wages: enter one pay date so we know which weeks are pay weeks.", "error")
+                    return redirect(url_for("client_detail", client_id=c.id))
+                c.wages_weekday = c.wages_anchor.weekday()
         groups = {}
         for sv in chosen:
             if sv.exclusive_group and sv.exclusive_group in groups:
