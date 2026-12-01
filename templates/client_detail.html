@@ -15,7 +15,7 @@
   <div class="stack">
     {% set can_edit = g.user.is_manager %}
     {% macro people_selects(prefix, tpl, s) -%}
-      <td>{% if tpl.frequency == 'monthly' %}<select name="freq_{{ prefix }}" aria-label="How often" {{ 'disabled' if not can_edit }}>{% for k, l, _ in SERVICE_FREQUENCIES %}<option value="{{ k }}" {{ 'selected' if s and s.frequency == k }}>{{ l }}</option>{% endfor %}</select>{% else %}<span class="small muted">{{ tpl.schedule_text.split(' · ')[0] }}</span>{% endif %}</td>
+      <td class="small muted">{% if tpl.frequency == 'monthly' %}Monthly{% if tpl.has_vat_stages %}{% if client.vat_category %} · VAT {{ VAT_SHORT[client.vat_category] }}{% else %} · no VAT{% endif %}{% endif %}{% elif tpl.frequency == 'vat' %}{{ VAT_SHORT[client.vat_category or ''] }}{% else %}{{ tpl.schedule_text.split(' · ')[0] }}{% endif %}</td>
       <td><select name="assignee_{{ prefix }}" aria-label="Trainee" {{ 'disabled' if not can_edit }}><option value="">Unallocated</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
       <td>{% if tpl.requires_review %}<select name="reviewer_{{ prefix }}" aria-label="Manager" {{ 'disabled' if not can_edit }}><option value="">—</option>{% for u in users if u.is_manager %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td>
     {%- endmacro %}
@@ -35,7 +35,7 @@
             </label>
             <div class="svc-jobs">
               <div class="table-wrap"><table>
-                <thead><tr><th>Job</th><th>How often</th><th>Trainee</th><th>Manager</th></tr></thead>
+                <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th></tr></thead>
                 <tbody>
                 {% for tpl in sv.templates if tpl.active and (not g.user.is_trainee or tpl in templates) %}
                   {% set s = services.get(tpl.id) %}
@@ -52,7 +52,7 @@
         <div class="svc on">
           <div class="svc-head"><span><b>Other recurring jobs</b><span class="cell-sub">Jobs not part of a service</span></span></div>
           <div class="svc-jobs"><div class="table-wrap"><table>
-            <thead><tr><th>Job</th><th>How often</th><th>Trainee</th><th>Manager</th></tr></thead>
+            <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th></tr></thead>
             <tbody>{% for tpl in extras %}{% set s = services.get(tpl.id) %}
               <tr><td><label class="check"><input type="checkbox" name="extra_{{ tpl.id }}" {{ 'checked' if s and s.active }} {{ 'disabled' if not can_edit }}> <span class="cell-title">{{ tpl.name }}</span></label><div class="cell-sub">{{ tpl.division.name }} · {{ tpl.schedule_text }}</div></td>
                 {{ people_selects('x_' ~ tpl.id, tpl, s) }}</tr>{% endfor %}</tbody>
@@ -77,7 +77,7 @@
     <section class="card"><h2>Details</h2>
       <dl class="props">
         <dt>Deadline</dt><dd>{% if client.deadline_day %}<b>{{ client.deadline_day }}th</b> of each month{% else %}<span class="badge overdue">Not set</span>{% endif %}</dd>
-        <dt>VAT category</dt><dd>{{ (dict(VAT_CATEGORIES)[client.vat_category or ''])|truncate(60) }}</dd>
+        <dt>VAT</dt><dd>{{ VAT_SHORT[client.vat_category or ''] }}</dd>
         <dt>Reg. no.</dt><dd>{{ client.registration_number or '—' }}</dd>
         <dt>Tax no.</dt><dd>{{ client.tax_number or '—' }}</dd>
         <dt>VAT no.</dt><dd>{{ client.vat_number or '—' }}</dd>

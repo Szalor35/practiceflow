@@ -109,20 +109,22 @@
             {% if items %}
             <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist">
               {{ hidden_inputs }}<input type="hidden" name="scope" value="{{ s.name }}">
-              {% for idx, c in items %}<label><input type="checkbox" name="done" value="{{ idx }}" {{ 'checked' if c.done }} {{ 'disabled' if not editable or task.is_done }}><span>{{ c.item }}</span></label>{% endfor %}
-              {% if editable and not task.is_done %}<button class="btn sm">Save checklist</button>{% endif %}
+              {% set may_tick = task.can_work_on_stage(g.user, i) and not task.is_done %}
+              {% for idx, c in items %}<label><input type="checkbox" name="done" value="{{ idx }}" {{ 'checked' if c.done }} {{ 'disabled' if not may_tick }}><span>{{ c.item }}</span></label>{% endfor %}
+              {% if may_tick %}<button class="btn sm">Save checklist</button>{% endif %}
             </form>
             {% endif %}
             {% for u in comments|reverse %}
-              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b> <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment }}</div></div>
+              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment }}</div></div>
             {% endfor %}
-            {% if applies %}
+            {% if applies and task.can_work_on_stage(g.user, i) %}
             <form method="post" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
               {{ hidden_inputs }}<input type="hidden" name="action" value="comment"><input type="hidden" name="target" value="{{ i }}">
               <input type="text" name="comment" required placeholder="Comment on “{{ s.name }}”" aria-label="Comment on {{ s.name }}">
               <button class="btn sm">Add comment</button>
             </form>
             {% endif %}
+            {% if applies and not task.can_work_on_stage(g.user, i) and s.kind in ('review', 'partner') %}<div class="small muted">Only the {{ 'partner' if s.kind == 'partner' else 'manager' }} (or partner) comments on this stage.</div>{% endif %}
           </div>
         </details>
       </li>

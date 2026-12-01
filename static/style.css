@@ -335,3 +335,6 @@ dl.props dd { margin: 0; }
 .svc-jobs table { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
 .svc-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 @media (max-width: 820px) { .svc .svc-jobs { padding-left: 18px; } }
+
+.vat-cycle { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding: 8px 10px; background: var(--surface-2); border-radius: 7px; }
+.vat-cycle[hidden] { display: none; }

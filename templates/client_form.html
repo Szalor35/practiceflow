@@ -12,7 +12,17 @@
     <label class="field">Financial year-end month<select name="year_end_month">{% for m in range(1,13) %}<option value="{{ m }}" {{ 'selected' if client.year_end_month == m }}>{{ ['January','February','March','April','May','June','July','August','September','October','November','December'][m-1] }}</option>{% endfor %}</select><span class="help">Drives provisional tax, ITR14 and AFS due dates</span></label>
     <label class="field">CIPC registration anniversary month<select name="anniversary_month"><option value="">— not a company / not tracked —</option>{% for m in range(1,13) %}<option value="{{ m }}" {{ 'selected' if client.anniversary_month == m }}>{{ ['January','February','March','April','May','June','July','August','September','October','November','December'][m-1] }}</option>{% endfor %}</select><span class="help">Month the company was registered – drives the CIPC annual return</span></label>
     <label class="field">Monthly deadline<select name="deadline_day" required><option value="">— choose —</option>{% for d in DEADLINE_DAYS %}<option value="{{ d }}" {{ 'selected' if client.deadline_day == d }}>{{ d }}th of the month</option>{% endfor %}</select><span class="help">The firm's deadline for this client's monthly work. Trainees get a reminder email 2 days before.</span></label>
-    <label class="field">VAT category<select name="vat_category">{% for k, l in VAT_CATEGORIES %}<option value="{{ k }}" {{ 'selected' if (client.vat_category or '') == k }}>{{ l }}</option>{% endfor %}</select><span class="help">Decides in which months VAT201 is part of the monthly accounting job</span></label>
+    {% set vc = client.vat_category or '' %}
+    {% set vf = {'A': 'bimonthly', 'B': 'bimonthly', 'C': 'monthly', 'D': 'sixmonthly', 'E': 'annual'}.get(vc, '') %}
+    <div class="field">
+      <label class="field">VAT submissions<select name="vat_frequency" id="vat-frequency">{% for k, l in VAT_FREQUENCY %}<option value="{{ k }}" {{ 'selected' if vf == k }}>{{ l }}</option>{% endfor %}</select></label>
+      <div id="vat-cycle" class="vat-cycle" {{ 'hidden' if vf != 'bimonthly' }}>
+        <span class="small" style="font-weight:600;color:var(--text-2)">Two-monthly cycle – VAT periods end in:</span>
+        <label class="check"><input type="radio" name="vat_cycle" value="odd" {{ 'checked' if vc == 'A' }}> Jan, Mar, May, Jul, Sep, Nov</label>
+        <label class="check"><input type="radio" name="vat_cycle" value="even" {{ 'checked' if vc != 'A' }}> Feb, Apr, Jun, Aug, Oct, Dec</label>
+      </div>
+      <span class="help">The accounting is done every month; VAT201 is added to the job only in these VAT months. Changing this updates the client's jobs from this month on.</span>
+    </div>
     <label class="field">Income tax number<input type="text" name="tax_number" value="{{ client.tax_number or '' }}"></label>
     <label class="field">VAT number<input type="text" name="vat_number" value="{{ client.vat_number or '' }}"></label>
     <label class="field">PAYE reference<input type="text" name="paye_number" value="{{ client.paye_number or '' }}"></label>
@@ -26,3 +36,7 @@
   <div style="margin-top:14px"><button class="btn primary">{{ 'Add client' if is_new else 'Save' }}</button></div>
 </form>
 {% endblock %}
+{% block scripts %}<script>
+const vf = document.getElementById('vat-frequency'), vcyc = document.getElementById('vat-cycle');
+vf.addEventListener('change', () => { vcyc.hidden = vf.value !== 'bimonthly'; });
+</script>{% endblock %}

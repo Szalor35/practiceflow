@@ -41,6 +41,9 @@ from models import (
     DEADLINE_DAYS,
     SERVICE_FREQUENCIES,
     VAT_CATEGORIES,
+    VAT_FREQUENCY,
+    VAT_SHORT,
+    vat_category_from_form,
     ReminderLog,
     Service,
     ClientSubscription,
@@ -71,6 +74,7 @@ from services import (
     pipeline_columns,
     pipeline_summary,
     refresh_client_due_dates,
+    refresh_client_vat,
     can_view_task,
     scope_tasks,
     visible_client_ids,
@@ -133,6 +137,10 @@ def _migrate(app):
             for t in TaskTemplate.query.all():
                 t.show_on_board = TaskTemplate.default_show_on_board(t.frequency, t.months)
             db.session.commit()
+    # Monthly work is always done every month (only VAT varies), so no per-client frequency any more.
+    with db.engine.begin() as conn:
+        conn.execute(text("UPDATE client_service SET frequency = 'monthly' "
+                          "WHERE frequency IS NULL OR frequency <> 'monthly'"))
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -303,6 +311,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
             "VAT_CATEGORIES": VAT_CATEGORIES,
+            "VAT_FREQUENCY": VAT_FREQUENCY,
+            "VAT_SHORT": VAT_SHORT,
             "DEADLINE_DAYS": DEADLINE_DAYS,
             "SERVICE_FREQUENCIES": SERVICE_FREQUENCIES,
             "ROLE_LABELS": ROLE_LABELS,
@@ -600,6 +610,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("task_detail", task_id=t.id))
         old = t.status
         if new_status != old and t.stage_defs:
+            if (new_status == "not_applicable" or old == "not_applicable") and not g.user.is_manager:
+                flash("Only a manager or partner can mark a job as not applicable or re-open it.", "error")
+                return redirect(url_for("task_detail", task_id=t.id))
             if new_status == "not_applicable":
                 pass
             elif old == "not_applicable":  # reopen: status follows the stage again
@@ -707,12 +720,24 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(403)
         done = set(request.form.getlist("done"))
         scope = request.form.get("scope")  # a stage name: only that stage's items are on the form
+        if scope is not None and t.stage_defs:
+            idx = next((i for i, s in enumerate(t.stage_defs) if s["name"] == scope), -1)
+            if not t.can_work_on_stage(g.user, idx):
+                flash("Only the manager or partner can tick items on this stage.", "error")
+                return redirect(url_for("task_detail", task_id=t.id))
         items = t.checklist
+        ticked, unticked = [], []
         for i, item in enumerate(items):
             if scope is not None and item.get("stage", "") != scope:
                 continue
-            item["done"] = str(i) in done
+            now = str(i) in done
+            if now != bool(item.get("done")):
+                (ticked if now else unticked).append(item["item"])
+            item["done"] = now
         t.checklist = items
+        if ticked or unticked:
+            log = [f"☑ {x}" for x in ticked] + [f"☐ {x} (unticked)" for x in unticked]
+            db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, stage=scope, comment="\n".join(log)))
         if t.status == "not_started" and done and not t.stage_defs:
             db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status="in_progress",
                                       comment="Checklist started"))
@@ -891,7 +916,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         c.paye_number = f.get("paye_number", "").strip()
         c.year_end_month = int_or_none(f.get("year_end_month")) or 2
         c.anniversary_month = int_or_none(f.get("anniversary_month"))
-        c.vat_category = f.get("vat_category") if f.get("vat_category") in dict(VAT_CATEGORIES) else ""
+        c.vat_category = vat_category_from_form(f.get("vat_frequency"), f.get("vat_cycle"))
         day = int_or_none(f.get("deadline_day"))
         c.deadline_day = day if day in DEADLINE_DAYS else None
         c.contact_name = f.get("contact_name", "").strip()
@@ -945,7 +970,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     def client_edit(client_id):
         c = db.session.get(Client, client_id) or abort(404)
         if request.method == "POST":
-            code_before, deadline_before = c.code, c.deadline_day
+            code_before, deadline_before, vat_before = c.code, c.deadline_day, c.vat_category or ""
             save_client_from_form(c)
             if not c.name:
                 flash("Client name is required.", "error")
@@ -955,9 +980,14 @@ def create_app(test_config: dict | None = None) -> Flask:
                 flash("That client code is already in use.", "error")
                 return redirect(url_for("client_edit", client_id=client_id))
             moved = refresh_client_due_dates(c) if c.deadline_day != deadline_before else 0
+            vat_msg = ""
+            if (c.vat_category or "") != vat_before:
+                st = refresh_client_vat(c, current_period(), g.user)
+                vat_msg = (f" VAT changed to {VAT_SHORT[c.vat_category or '']}: {st['updated']} open job(s) updated"
+                           f", {st['created']} VAT job(s) added, {st['removed']} removed from this month on.")
             db.session.commit()
-            flash("Client saved." + (f" Due dates of {moved} open job(s) moved to the {c.deadline_day}th." if moved else ""),
-                  "success")
+            flash("Client saved." + (f" Due dates of {moved} open job(s) moved to the {c.deadline_day}th." if moved else "")
+                  + vat_msg, "success")
             return redirect(url_for("client_detail", client_id=c.id))
         return client_form(c, False)
 
@@ -1034,7 +1064,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
             s.active = True
             s.assignee_id, s.reviewer_id = assignee, reviewer
-            s.frequency = freq if freq in freqs else "monthly"
+            s.frequency = "monthly"  # monthly work is always monthly; only VAT varies
             db.session.flush()
             touched.append(s.id)
         for tpl_id, s in existing.items():

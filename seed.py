@@ -279,8 +279,6 @@ def seed_demo(today):
                 added.add(tpl.id)
                 team = by_div[tpl.division.name]
                 freq = "monthly"
-                if tpl.name == "Monthly accounting":
-                    freq = ["monthly", "monthly", "monthly", "bimonthly", "quarterly", "monthly", "annual"][i % 7]
                 db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
                                              assignee_id=rnd.choice(team["staff"]).id,
                                              reviewer_id=team["manager"].id if team["manager"] else None))

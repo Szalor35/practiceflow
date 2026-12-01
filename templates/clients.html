@@ -17,7 +17,7 @@
       <td class="hide-sm"><div class="svc-badges" style="margin:0">{% for sv in c.active_services %}<span class="tag">{{ sv.name }}</span>{% else %}<span class="badge overdue">None</span>{% endfor %}</div></td>
       <td>{% if c.deadline_day %}{{ c.deadline_day }}th{% else %}<span class="badge overdue">Set</span>{% endif %}</td>
       <td class="hide-sm">{{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][c.year_end_month or 2] }}</td>
-      <td class="hide-sm num">{{ c.tax_number }}</td><td class="hide-sm">{{ ('Cat ' ~ c.vat_category) if c.vat_category else '–' }}</td>
+      <td class="hide-sm num">{{ c.tax_number }}</td><td class="hide-sm small">{{ VAT_SHORT[c.vat_category or ''] if c.vat_category else '–' }}</td>
       <td class="hide-sm">{{ c.partner.display_name if c.partner else '' }}</td>
       <td class="right num">{{ open_counts.get(c.id, 0) }}</td>
       <td class="right num">{% if overdue_counts.get(c.id) %}<span class="badge overdue">⚠ {{ overdue_counts[c.id] }}</span>{% else %}0{% endif %}</td></tr>

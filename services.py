@@ -94,6 +94,46 @@ def build_checklist(tpl: TaskTemplate, vat_due: bool) -> list[dict]:
     return items
 
 
+def refresh_client_vat(client: Client, from_period: str, user: User | None = None) -> dict:
+    """After a client's VAT category changes, update their jobs from `from_period` onwards:
+    the VAT part of open accounting jobs switches on/off, VAT-only jobs that haven't started
+    are removed from months that are no longer VAT months, and new VAT months get their job."""
+    stats = {"updated": 0, "removed": 0, "created": 0}
+    tasks = (Task.query.join(TaskTemplate, Task.template_id == TaskTemplate.id)
+             .filter(Task.client_id == client.id, Task.period >= from_period, Task.status.in_(OPEN_STATUSES)).all())
+    for t in tasks:
+        tpl = t.template
+        y, m = parse_period(t.period)
+        due = vat_due_in(client, m)
+        if tpl.frequency == "vat":
+            if not due and t.stage_index < 0 and not t.updates:
+                db.session.delete(t)
+                stats["removed"] += 1
+            continue
+        if not tpl.has_vat_stages or due == bool(t.vat_due):
+            continue
+        first_vat = next((i for i, s in enumerate(tpl.stage_defs) if s["kind"] == "vat"), len(tpl.stage_defs))
+        if t.stage_index >= first_vat:
+            continue  # already in the VAT stages - leave as is
+        done = {(c.get("stage"), c["item"]) for c in t.checklist if c.get("done")}
+        t.vat_due = due
+        t.vat_due_date = vat_due_date(y, m) if due else None
+        t.checklist = [{**c, "done": (c.get("stage"), c["item"]) in done} for c in build_checklist(tpl, due)]
+        db.session.add(TaskUpdate(task_id=t.id, user_id=user.id if user else None, comment=(
+            "VAT category changed – VAT201 is now due this period" if due else
+            "VAT category changed – no VAT201 this period")))
+        stats["updated"] += 1
+    db.session.flush()
+    svc_ids = [s.id for s in client.services if s.active]
+    y, m = parse_period(from_period)
+    for i in range(2):  # current and next month
+        py, pm = add_months(y, m, i)
+        p = f"{py:04d}-{pm:02d}"
+        if i == 0 or Task.query.filter_by(period=p).first():
+            stats["created"] += generate_tasks_for_period(p, service_ids=svc_ids)
+    return stats
+
+
 def refresh_client_due_dates(client: Client) -> int:
     """After a client's deadline day changes, move the due date of their open deadline-driven jobs."""
     n = 0
@@ -440,8 +480,10 @@ def stage_action(user: User, task: Task, action: str, comment: str = "", notes: 
     if action == "comment":
         if not comment:
             raise StageError("Write a comment first.")
-        stage_name = defs[target]["name"] if target is not None and 0 <= target < len(defs) else here
-        _log(task, user, comment, stage_name)
+        idx = target if target is not None and 0 <= target < len(defs) else task.stage_index
+        if not task.can_work_on_stage(user, idx):
+            raise StageError("Only the manager or partner can comment on this stage.")
+        _log(task, user, comment, defs[idx]["name"] if idx >= 0 else None)
         return "Comment added."
 
     if action == "start":

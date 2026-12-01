@@ -203,25 +203,73 @@ def test_accounting_review_loop(app):
         assert "Statements received" in comments
 
 
-def test_vat_stages_skipped_outside_vat_months(app):
-    from models import Client, ClientService, User
-    from services import generate_tasks_for_period
+def test_vat_cycle_and_monthly_accounting(app):
+    """Accounting is monthly; VAT only in the client's VAT months; changing the cycle updates jobs going forward."""
+    from models import Client, ClientService, User, vat_category_from_form
+    from services import generate_tasks_for_period, refresh_client_vat
+    assert vat_category_from_form("bimonthly", "odd") == "A" and vat_category_from_form("bimonthly", "even") == "B"
+    assert vat_category_from_form("monthly", None) == "C" and vat_category_from_form("", None) == ""
     with app.app_context():
         tpl = TaskTemplate.query.filter_by(name="Monthly accounting").first()
         trainee = User.query.filter_by(email="aisha.patel@example.com").first()
         c = Client(name="No VAT Co", code="NOVAT", year_end_month=2, vat_category="B", deadline_day=25, active=True)
         db.session.add(c); db.session.flush()
-        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=trainee.id, frequency="quarterly"))
+        db.session.add(ClientService(client_id=c.id, template_id=tpl.id, assignee_id=trainee.id))
         db.session.commit()
-        # quarterly from Feb year-end: May, Aug, Nov, Feb. Cat B VAT is even months -> also Apr, Jun ...
-        made = {p: generate_tasks_for_period(p, service_ids=[c.services[0].id]) for p in
-                ("2027-03", "2027-04", "2027-05")}
-        assert made == {"2027-03": 0, "2027-04": 1, "2027-05": 1}
-        may = Task.query.filter_by(client_id=c.id, period="2027-05").one()
-        apr = Task.query.filter_by(client_id=c.id, period="2027-04").one()
-        assert not may.vat_due and apr.vat_due and apr.due_date.day == 25
-        assert not any(x.get("stage", "").startswith("VAT") for x in may.checklist)
-        assert all(not may.stage_applies(i) for i, d in enumerate(may.stage_defs) if d["kind"] == "vat")
+        sid = c.services[0].id
+        made = {p: generate_tasks_for_period(p, service_ids=[sid]) for p in ("2027-03", "2027-04", "2027-05")}
+        assert made == {"2027-03": 1, "2027-04": 1, "2027-05": 1}            # every month
+        jobs = {t.period: t for t in Task.query.filter_by(client_id=c.id)}
+        assert [jobs[p].vat_due for p in ("2027-03", "2027-04", "2027-05")] == [False, True, False]  # even months
+        assert not any(x.get("stage", "").startswith("VAT") for x in jobs["2027-03"].checklist)
+        # switch to the Jan/Mar/May cycle from March on: March and May now have VAT, April not
+        c.vat_category = "A"
+        stats = refresh_client_vat(c, "2027-03")
+        db.session.commit()
+        assert stats["updated"] == 3
+        jobs = {t.period: t for t in Task.query.filter_by(client_id=c.id)}
+        assert [jobs[p].vat_due for p in ("2027-03", "2027-04", "2027-05")] == [True, False, True]
+        assert jobs["2027-03"].vat_due_date.isoformat() == "2027-04-30"
+        assert any(x.get("stage") == "VAT201 submitted" for x in jobs["2027-03"].checklist)
+        assert any("VAT category changed" in u.comment for u in jobs["2027-04"].updates)
+
+
+def test_stage_comment_and_tick_permissions(app):
+    with app.app_context():
+        from models import User
+        t = Task.query.join(TaskTemplate).filter(TaskTemplate.name == "Monthly accounting",
+                                                 Task.status != "completed", Task.assignee_id.isnot(None)).first()
+        defs = t.stage_defs
+        tid, trainee = t.id, t.assignee.email
+        mgr_idx = next(i for i, d in enumerate(defs) if d["kind"] == "review")
+        partner_idx = next(i for i, d in enumerate(defs) if d["kind"] == "partner")
+        tr_idx = next(i for i, d in enumerate(defs) if d["items"] and not d["kind"])
+    tc = app.test_client(); login(tc, trainee)
+    pc = app.test_client(); login(pc, "riaan.venter@example.com")
+    mc = app.test_client(); login(mc, "thandi.mokoena@example.com")
+    def comments(stage_idx):
+        with app.app_context():
+            return [u for u in db.session.get(Task, tid).updates if u.stage == defs[stage_idx]["name"]]
+    before = len(comments(partner_idx))
+    tc.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": partner_idx, "comment": "x"})
+    tc.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": mgr_idx, "comment": "x"})
+    assert len(comments(partner_idx)) == before and not [u for u in comments(mgr_idx) if u.comment == "x"]
+    tc.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": tr_idx, "comment": "trainee ok"})
+    mc.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": partner_idx, "comment": "manager ok"})
+    pc.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": tr_idx, "comment": "partner ok"})
+    assert {"trainee ok", "partner ok"} <= {u.comment for u in comments(tr_idx)}
+    assert "manager ok" in {u.comment for u in comments(partner_idx)}
+    # ticks are logged with who ticked what
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        idxs = [str(i) for i, _ in t.stage_checklist(defs[tr_idx]["name"])]
+        first_item = t.stage_checklist(defs[tr_idx]["name"])[0][1]["item"]
+        was = t.stage_checklist(defs[tr_idx]["name"])[0][1]["done"]
+    tc.post(f"/tasks/{tid}/checklist", data={"csrf_token": "tok", "scope": defs[tr_idx]["name"],
+                                             "done": [] if was else idxs[:1]})
+    with app.app_context():
+        log = [u for u in db.session.get(Task, tid).updates if u.stage == defs[tr_idx]["name"] and first_item in u.comment]
+        assert log and log[0].user.email == trainee
 
 
 def test_trainee_sees_only_own_jobs(app):

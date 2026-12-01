@@ -81,12 +81,23 @@ def status_for_stage(stages: list[dict], idx: int, returned: bool = False) -> st
 # --------------------------------------------------------------------------- VAT (SARS categories)
 VAT_CATEGORIES = [
     ("", "Not VAT registered"),
-    ("A", "Category A – two-monthly, periods ending Jan, Mar, May, Jul, Sep, Nov"),
-    ("B", "Category B – two-monthly, periods ending Feb, Apr, Jun, Aug, Oct, Dec"),
-    ("C", "Category C – monthly"),
-    ("D", "Category D – six-monthly, periods ending Feb and Aug"),
-    ("E", "Category E – annually, at financial year-end"),
+    ("A", "Two-monthly – periods ending Jan, Mar, May, Jul, Sep, Nov (Category A)"),
+    ("B", "Two-monthly – periods ending Feb, Apr, Jun, Aug, Oct, Dec (Category B)"),
+    ("C", "Monthly (Category C)"),
+    ("D", "Six-monthly – periods ending Feb and Aug (Category D)"),
+    ("E", "Annually – at financial year-end (Category E)"),
 ]
+VAT_SHORT = {"": "Not registered", "A": "2-monthly · Jan/Mar/May…", "B": "2-monthly · Feb/Apr/Jun…",
+             "C": "Monthly", "D": "6-monthly · Feb/Aug", "E": "Annually"}
+# The client form asks "how often" first, then (for two-monthly) which cycle.
+VAT_FREQUENCY = [("", "Not VAT registered"), ("bimonthly", "Every two months"), ("monthly", "Monthly"),
+                 ("sixmonthly", "Every six months (Feb & Aug)"), ("annual", "Annually (at year-end)")]
+
+
+def vat_category_from_form(frequency: str | None, cycle: str | None) -> str:
+    if frequency == "bimonthly":
+        return "A" if cycle == "odd" else "B"
+    return {"monthly": "C", "sixmonthly": "D", "annual": "E"}.get(frequency or "", "")
 
 
 def vat_due_in(client, month: int) -> bool:
@@ -294,11 +305,7 @@ class TaskTemplate(db.Model):
 
     def applies_to(self, year: int, month: int, client: Client, service_frequency: str | None = None) -> bool:
         if self.frequency == "monthly":
-            step = SERVICE_STEP.get(service_frequency or "monthly", 1)
-            if step == 1 or (month - (client.year_end_month or 2)) % step == 0:
-                return True
-            # books must be done whenever a VAT return falls due, even off-cycle
-            return self.has_vat_stages and vat_due_in(client, month)
+            return True  # monthly work is done every month; only the VAT part depends on the client
         if self.frequency == "months":
             return month in parse_int_list(self.months)
         if self.frequency == "vat":
@@ -469,6 +476,16 @@ class Task(db.Model):
 
     def stage_checklist_open(self, stage_name: str) -> int:
         return sum(1 for _, c in self.stage_checklist(stage_name) if not c.get("done"))
+
+    def can_work_on_stage(self, user, idx: int) -> bool:
+        """Comment on / tick a stage. Managers and partners: every stage. Trainees: only the trainee
+        stages (not the manager or partner review stages) of jobs allocated to them."""
+        if user.is_manager:
+            return True
+        defs = self.stage_defs
+        if not (0 <= idx < len(defs)) or user.id != self.assignee_id:
+            return False
+        return defs[idx]["kind"] not in ("review", "partner")
 
     @property
     def open_review_notes(self):
