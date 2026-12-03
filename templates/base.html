@@ -41,6 +41,7 @@
     <a href="{{ url_for('tasks', assignee='me', status='open', period='all') }}" class="{{ 'active' if ep == 'tasks' and request.args.get('assignee') == 'me' }}">{{ icon('me') }} My work</a>
     <a href="{{ url_for('tasks') }}" class="{{ 'active' if (ep in ('tasks','task_detail','task_new') and request.args.get('assignee') != 'me') }}">{{ icon('tasks') }} {{ 'My tasks' if g.user.is_trainee else 'All tasks' }}</a>
     <a href="{{ url_for('board') }}" class="{{ 'active' if ep == 'board' and not request.args.get('all') }}">{{ icon('board') }} Month-end board</a>
+    {% if not g.user.is_manager %}<a href="{{ url_for('whiteboard_mine') }}" class="{{ 'active' if ep in ('whiteboard_mine', 'whiteboard') }}">{{ icon('cal') }} My whiteboard</a>{% endif %}
     <a href="{{ url_for('clients') }}" class="{{ 'active' if ep.startswith('client') }}">{{ icon('clients') }} {{ 'My clients' if g.user.is_trainee else 'Clients' }}</a>
     {% if g.user.is_manager %}<a href="{{ url_for('templates_list') }}" class="{{ 'active' if ep.startswith('template') }}">{{ icon('tpl') }} Recurring tasks</a>{% endif %}
     <div class="section">Workflows</div>

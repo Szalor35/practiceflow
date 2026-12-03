@@ -901,9 +901,16 @@ def test_whiteboard_week_and_rows(app):
     page = m.get(f"/whiteboard?week={wk.isoformat()}&trainee={uid}").get_data(as_text=True)
     assert "Board Co" in page and "EMP201 submissions" in page and "Annual leave" in page
     assert m.get("/whiteboard/month-ahead").status_code == 200 and m.get("/whiteboard/settings").status_code == 200
-    tr = app.test_client(); login(tr, "aisha.patel@example.com")
-    assert tr.get("/whiteboard").status_code == 403                   # managers use the whiteboard
+    # trainees see only their own whiteboard, read-only; managers do the planning
+    tr = app.test_client(); login(tr, "wb.trainee@example.com")
+    for url in (f"/whiteboard/mine?week={wk.isoformat()}", f"/whiteboard?week={wk.isoformat()}&trainee=999"):
+        mine = tr.get(url).get_data(as_text=True)
+        assert "My whiteboard" in mine and "Board Co" in mine and "Annual leave" in mine
+        assert "Aisha Patel" not in mine                               # no other trainee's block
+        assert 'name="hours__' not in mine and "Save " not in mine     # nothing to edit
+    assert "My week" in tr.get("/").get_data(as_text=True)            # dashboard card
     assert tr.post("/whiteboard/save", data={"csrf_token": "tok", "trainee_id": uid}).status_code == 403
+    assert tr.get("/whiteboard/month-ahead").status_code == 403 and tr.get("/whiteboard/settings").status_code == 403
 
 
 def test_whiteboard_annual_turn(app):

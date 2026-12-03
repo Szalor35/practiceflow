@@ -3,20 +3,20 @@
 {% macro hrs(v) -%}{% if v is none %}{% elif v == 0 %}–{% else %}{{ '%.2f'|format(v) }}{% endif %}{%- endmacro %}
 {% block content %}
 <div class="topbar">
-  <div><h1>Whiteboard · week ending {{ week|d }}</h1>
-    <div class="muted">Mon {{ week_start|dshort }} – Fri {{ week|dshort }}. Type the hours planned this week; the suggestion is guidance only and isn't counted.</div></div>
+  <div><h1>{{ 'My whiteboard' if readonly else 'Whiteboard' }} · week ending {{ week|d }}</h1>
+    <div class="muted">Mon {{ week_start|dshort }} – Fri {{ week|dshort }}. {% if readonly %}What your manager planned for you this week. Speak to your manager if something needs to change.{% else %}Type the hours planned this week; the suggestion is guidance only and isn't counted.{% endif %}</div></div>
   <div class="actions">
-    <a class="btn" href="{{ url_for('whiteboard', week=prev_week.isoformat(), trainee=only) }}">← Previous</a>
-    <form method="get" style="display:flex;gap:6px">
+    <a class="btn" href="{{ url_for('whiteboard_mine' if readonly else 'whiteboard', week=prev_week.isoformat(), trainee=None if readonly else only) }}">← Previous</a>
+    <form method="get" action="{{ url_for('whiteboard_mine' if readonly else 'whiteboard') }}" style="display:flex;gap:6px">
       <input type="date" name="week" value="{{ week.isoformat() }}" aria-label="Week" onchange="this.form.submit()">
-      <select name="trainee" aria-label="Trainee" onchange="this.form.submit()"><option value="">All trainees</option>{% for u in trainees %}<option value="{{ u.id }}" {{ 'selected' if only == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>
+      {% if not readonly %}<select name="trainee" aria-label="Trainee" onchange="this.form.submit()"><option value="">All trainees</option>{% for u in trainees %}<option value="{{ u.id }}" {{ 'selected' if only == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
     </form>
-    {% if week != this_week %}<a class="btn" href="{{ url_for('whiteboard', trainee=only) }}">This week</a>{% endif %}
-    <a class="btn" href="{{ url_for('whiteboard', week=next_week.isoformat(), trainee=only) }}">Next →</a>
+    {% if week != this_week %}<a class="btn" href="{{ url_for('whiteboard_mine' if readonly else 'whiteboard', trainee=None if readonly else only) }}">This week</a>{% endif %}
+    <a class="btn" href="{{ url_for('whiteboard_mine' if readonly else 'whiteboard', week=next_week.isoformat(), trainee=None if readonly else only) }}">Next →</a>
   </div>
 </div>
 
-<div class="wb-links small"><a href="{{ url_for('whiteboard_month_ahead', week=week.isoformat()) }}">Month ahead →</a> · <a href="{{ url_for('whiteboard_settings') }}">Trainee settings</a>{% if reallocate %} · <a href="#reallocate">Reallocate ({{ reallocate|length }})</a>{% endif %}</div>
+{% if not readonly %}<div class="wb-links small"><a href="{{ url_for('whiteboard_month_ahead', week=week.isoformat()) }}">Month ahead →</a> · <a href="{{ url_for('whiteboard_settings') }}">Trainee settings</a>{% if reallocate %} · <a href="#reallocate">Reallocate ({{ reallocate|length }})</a>{% endif %}</div>{% endif %}
 
 {% if not blocks %}
   <div class="card empty">No trainees are planned on the whiteboard yet. Set who is planned under <a href="{{ url_for('whiteboard_settings') }}">Trainee settings</a>.</div>
@@ -71,40 +71,42 @@
           <td class="right num">{{ hrs(r.budget) }}</td><td class="right num">{{ hrs(r.used) }}</td>
           <td class="right num {{ 'neg' if r.remaining_before is not none and r.remaining_before < 0 }}">{{ hrs(r.remaining_before) }}</td>
           <td class="right num muted">{{ hrs(r.suggested) }}</td>
-          <td class="right">{% if not r.grey %}<input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ r.key }}" value="{{ r.planned if r.planned is not none else '' }}" placeholder="{{ '%.2f'|format(r.suggested) if r.suggested else '' }}" aria-label="Planned hours">{% else %}<span class="muted small">nothing to plan</span>{% endif %}</td>
+          <td class="right">{% if r.grey %}<span class="muted small">nothing to plan</span>{% elif readonly %}<b class="num">{{ hrs(r.planned) or '–' }}</b>{% else %}<input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ r.key }}" value="{{ r.planned if r.planned is not none else '' }}" placeholder="{{ '%.2f'|format(r.suggested) if r.suggested else '' }}" aria-label="Planned hours">{% endif %}</td>
           <td class="right num {{ 'neg' if r.remaining is not none and r.remaining < 0 }}">{{ hrs(r.remaining) }}</td>
+          {% if readonly %}<td>{{ r.status }}</td><td class="small">{{ r.reason }}</td><td class="small">{{ r.note }}</td>{% else %}
           <td><select name="status__{{ r.key }}" aria-label="Status"><option value=""></option>{% for s in statuses %}<option {{ 'selected' if r.status == s }}>{{ s }}</option>{% endfor %}</select></td>
           <td><select name="reason__{{ r.key }}" aria-label="Reason"><option value=""></option>{% for s in reasons %}<option {{ 'selected' if r.reason == s }}>{{ s }}</option>{% endfor %}</select></td>
-          <td><input type="text" name="note__{{ r.key }}" value="{{ r.note }}" aria-label="Note"></td>
+          <td><input type="text" name="note__{{ r.key }}" value="{{ r.note }}" aria-label="Note"></td>{% endif %}
         </tr>
         {% endfor %}
         {% if sec == 'other' %}
           {% for key, lab, val, e in [('review', 'Review', b.review_hours, b.review), ('unbillable', 'Unbillable time', b.unbillable_hours, b.unbillable)] %}
           <tr><td colspan="2"><b>{{ lab }}</b> <span class="muted small">{{ 'standing ' ~ ('%g'|format(val)) ~ ' hrs unless changed' if not e or e.planned_hours is none else '' }}</span></td><td colspan="4"></td>
-            <td class="right"><input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ key }}" value="{{ e.planned_hours if e and e.planned_hours is not none else '' }}" placeholder="{{ '%g'|format(val) }}" aria-label="{{ lab }} hours"></td>
-            <td></td><td></td><td></td><td><input type="text" name="note__{{ key }}" value="{{ e.note if e else '' }}" aria-label="Note"></td></tr>
+            <td class="right">{% if readonly %}<b class="num">{{ hrs(val) or '–' }}</b>{% else %}<input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ key }}" value="{{ e.planned_hours if e and e.planned_hours is not none else '' }}" placeholder="{{ '%g'|format(val) }}" aria-label="{{ lab }} hours">{% endif %}</td>
+            <td></td><td></td><td></td><td>{% if readonly %}<span class="small">{{ e.note if e else '' }}</span>{% else %}<input type="text" name="note__{{ key }}" value="{{ e.note if e else '' }}" aria-label="Note">{% endif %}</td></tr>
           {% endfor %}
           {% for e in b.leave %}
+          {% if readonly %}<tr class="wb-leave"><td colspan="2"><b>{{ e.label }}</b></td><td colspan="4" class="small muted">comes off capacity</td><td class="right"><b class="num">{{ hrs(e.planned_hours) }}</b></td><td></td><td></td><td></td><td class="small">{{ e.note }}</td></tr>{% else %}
           <tr class="wb-leave"><td colspan="2"><select name="label__e{{ e.id }}" aria-label="Leave type">{% for l in leave_types %}<option {{ 'selected' if e.label == l }}>{{ l }}</option>{% endfor %}</select></td><td colspan="4" class="small muted">comes off capacity</td>
             <td class="right"><input class="wb-hrs" type="number" step="0.5" min="0" name="hours__e{{ e.id }}" value="{{ e.planned_hours if e.planned_hours is not none else '' }}" aria-label="Leave hours"></td>
-            <td></td><td></td><td></td><td><input type="text" name="note__e{{ e.id }}" value="{{ e.note }}" aria-label="Note"></td></tr>
+            <td></td><td></td><td></td><td><input type="text" name="note__e{{ e.id }}" value="{{ e.note }}" aria-label="Note"></td></tr>{% endif %}
           {% endfor %}
-          {% for n in range(2 - (b.leave|length) if b.leave|length < 2 else 0) %}
+          {% for n in range((2 - (b.leave|length) if b.leave|length < 2 else 0) if not readonly else 0) %}
           <tr class="wb-leave wb-new"><td colspan="2"><select name="label__new-leave-other-{{ n }}" aria-label="Leave type"><option value="">Leave…</option>{% for l in leave_types %}<option>{{ l }}</option>{% endfor %}</select></td><td colspan="4" class="small muted">1 day = 8 hrs, half day = 4</td>
             <td class="right"><input class="wb-hrs" type="number" step="0.5" min="0" name="hours__new-leave-other-{{ n }}" aria-label="Leave hours"></td><td></td><td></td><td></td><td><input type="text" name="note__new-leave-other-{{ n }}" aria-label="Note"></td></tr>
           {% endfor %}
         {% endif %}
         {# a spare row in every section, for work added during the week #}
-        <tr class="wb-new"><td><select name="client__new-spare-{{ sec }}-0" aria-label="Client"><option value="">Client (optional)…</option>{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></td>
+        {% if not readonly %}<tr class="wb-new"><td><select name="client__new-spare-{{ sec }}-0" aria-label="Client"><option value="">Client (optional)…</option>{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></td>
           <td><input type="text" name="label__new-spare-{{ sec }}-0" placeholder="Add work, e.g. EMP201 submissions" aria-label="Description"></td><td colspan="4"></td>
           <td class="right"><input class="wb-hrs" type="number" step="0.25" min="0" name="hours__new-spare-{{ sec }}-0" aria-label="Hours"></td><td></td>
           <td><select name="status__new-spare-{{ sec }}-0" aria-label="Status"><option value=""></option>{% for s in statuses %}<option>{{ s }}</option>{% endfor %}</select></td><td></td>
-          <td><input type="text" name="note__new-spare-{{ sec }}-0" aria-label="Note"></td></tr>
+          <td><input type="text" name="note__new-spare-{{ sec }}-0" aria-label="Note"></td></tr>{% endif %}
       </tbody>
       {% endfor %}
     </table></div>
-    <div class="wb-foot"><button class="btn primary">Save {{ u.display_name.split(' ')[0] }}'s week</button>
-      <span class="help">Planned hours count towards the total; empty means not planned. Grey rows are waiting on the client.</span></div>
+    {% if not readonly %}<div class="wb-foot"><button class="btn primary">Save {{ u.display_name.split(' ')[0] }}'s week</button>
+      <span class="help">Planned hours count towards the total; empty means not planned. Grey rows are waiting on the client.</span></div>{% endif %}
   </form>
 </section>
 {% endfor %}

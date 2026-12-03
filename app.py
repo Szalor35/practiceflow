@@ -553,6 +553,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             my_tasks=my_tasks,
             to_review=to_review,
             pipelines=pipeline_summary(today(), g.user),
+            my_week=wb_trainee_week(g.user, wb_this_week()) if g.user.on_whiteboard else None,
             **data,
         )
 
@@ -1460,14 +1461,22 @@ def create_app(test_config: dict | None = None) -> Flask:
         d = parse_date(request.values.get("week")) or today()
         return week_ending(d)
 
+    @app.route("/whiteboard/mine")
+    @login_required
+    def whiteboard_mine():
+        """A trainee's own whiteboard: what the managers planned for them, read-only."""
+        return whiteboard(readonly=True)
+
     @app.route("/whiteboard")
-    @manager_required
-    def whiteboard():
+    @login_required
+    def whiteboard(readonly: bool = False):
         from models import WB_LEAVE_TYPES, WB_REASONS, WB_SECTIONS, WB_STATUSES
+        if not g.user.is_manager:
+            readonly = True  # trainees only ever see their own block, read-only
         week = wb_week_param()
         trainees = wb_trainees()
-        only = int_or_none(request.args.get("trainee"))
-        shown = [u for u in trainees if not only or u.id == only]
+        only = g.user.id if readonly else int_or_none(request.args.get("trainee"))
+        shown = [g.user] if readonly else [u for u in trainees if not only or u.id == only]
         blocks = [wb_trainee_week(u, week) for u in shown]
         allowed = visible_client_ids(g.user)
         cq = Client.query.filter_by(active=True)
@@ -1479,8 +1488,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                                only=only, blocks=blocks, sections=WB_SECTIONS, statuses=WB_STATUSES,
                                reasons=WB_REASONS, leave_types=WB_LEAVE_TYPES,
                                clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
-                               reallocate=wb_reallocate(today()) if not only else [],
-                               all_trainees=trainees)
+                               reallocate=wb_reallocate(today()) if not only and not readonly else [],
+                               all_trainees=trainees, readonly=readonly)
 
     def wb_this_week():
         from models import week_ending
