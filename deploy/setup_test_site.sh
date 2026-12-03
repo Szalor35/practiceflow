@@ -23,14 +23,34 @@ secret_put() {  # secret_put NAME VALUE  - create the secret or add a new versio
 
 [ -f app.py ] && [ -f Dockerfile ] || { echo "Run this from the root of the practiceflow repository."; exit 1; }
 
-say "Settings"
-ask PROJECT_ID   "Google Cloud project ID" "$(gcloud config get-value project 2>/dev/null || true)"
-ask REGION       "Region (africa-south1 = Johannesburg)" "africa-south1"
-ask SERVICE      "Website name" "addflo-test"
-ask DOMAINS      "Google Workspace domain(s) allowed to sign in (comma separated, e.g. yourfirm.co.za)" ""
-ask ADMINS       "Admin email(s) - become Admin on first sign-in (comma separated)" ""
-ask CLIENT_ID    "Google OAuth client ID (ends in .apps.googleusercontent.com)" ""
-[ -n "$DOMAINS" ] && [ -n "$ADMINS" ] && [ -n "$CLIENT_ID" ] || { echo "Domain, admin email and OAuth client ID are required."; exit 1; }
+# ask_valid VAR "question" "default" REGEX "hint" [transform]  - asks again until the answer matches
+ask_valid() {
+  local var=$1 prompt=$2 def=$3 re=$4 hint=$5 v
+  while true; do
+    read -r -p "$prompt${def:+ [$def]}: " v
+    v="${v:-$def}"
+    v="$(printf '%s' "$v" | tr -d '[:space:]')"          # no spaces / line breaks
+    v="${v#http://}"; v="${v#https://}"; v="${v%/}"       # people often paste a link
+    if [[ "$v" =~ $re ]]; then printf -v "$var" '%s' "$v"; return; fi
+    echo "  ✗ That doesn't look right: $hint"
+  done
+}
+
+say "Settings  (press Enter to accept the value in [brackets])"
+CURRENT_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
+[[ "$CURRENT_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || CURRENT_PROJECT=""
+ask_valid PROJECT_ID "Google Cloud project ID" "$CURRENT_PROJECT" '^[a-z][a-z0-9-]{4,28}[a-z0-9]$' \
+  "a project ID looks like addflo-516613 (lower-case letters, digits and dashes)"
+ask_valid REGION "Region (africa-south1 = Johannesburg)" "africa-south1" '^[a-z]+-[a-z]+[0-9]$' "e.g. africa-south1"
+ask_valid SERVICE "Website name" "addflo-test" '^[a-z][a-z0-9-]{2,40}$' "lower-case letters, digits and dashes, e.g. addflo-test"
+ask_valid DOMAINS "Google Workspace domain(s) allowed to sign in, comma separated (e.g. yourfirm.co.za)" "" \
+  '^[a-z0-9.-]+\.[a-z]{2,}(,[a-z0-9.-]+\.[a-z]{2,})*$' "just the domain, e.g. addfin.co.za"
+ask_valid ADMINS "Admin email(s) - become Admin on first sign-in, comma separated" "" \
+  '^[^@,]+@[^@,]+\.[a-z]{2,}(,[^@,]+@[^@,]+\.[a-z]{2,})*$' "email addresses separated by commas"
+ask_valid CLIENT_ID "Google OAuth client ID (NOT the secret; ends in .apps.googleusercontent.com)" "" \
+  '^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$' "copy the Client ID, e.g. 1234567890-abc123.apps.googleusercontent.com"
+DOMAINS="$(printf '%s' "$DOMAINS" | tr '[:upper:]' '[:lower:]')"
+ADMINS="$(printf '%s' "$ADMINS" | tr '[:upper:]' '[:lower:]')"
 
 gcloud config set project "$PROJECT_ID" >/dev/null
 PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
