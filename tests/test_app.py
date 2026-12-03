@@ -1334,3 +1334,26 @@ def test_stylesheet_is_versioned_and_long_cached(app):
     assert "max-age=31536000" in r.headers["Cache-Control"]
     assert b"--css-loaded: 1" in r.data
     r.close()
+
+
+def test_clients_filter_by_entity_type(app):
+    from models import normalize_entity_type
+    assert normalize_entity_type("cc") == "Close Corporation"
+    assert normalize_entity_type(" pty ltd ") == "Company"
+    assert normalize_entity_type("NPO") == "NPC / NPO"
+    assert normalize_entity_type("Some new type") == "Some new type"
+    with app.app_context():
+        pid = User.query.filter_by(email="thandi.mokoena@example.com").first().id
+        db.session.add_all([Client(name="Zz Filter Trust", code="ZZT1", entity_type="Trust", active=True, partner_id=pid),
+                            Client(name="Zz Filter CC", code="ZZC1", entity_type="Close Corporation", active=True,
+                                   partner_id=pid)])
+        db.session.commit()
+    c = app.test_client(); login(c, "thandi.mokoena@example.com")
+    html = c.get("/clients?type=Trust").get_data(as_text=True)
+    assert "Zz Filter Trust" in html and "Zz Filter CC" not in html
+    assert "Filter by entity type" in html and ">CC <span" in html
+    html = c.get("/clients?type=Close+Corporation&q=Zz").get_data(as_text=True)
+    assert "Zz Filter CC" in html and "Zz Filter Trust" not in html
+    with app.app_context():
+        Client.query.filter(Client.code.in_(["ZZT1", "ZZC1"])).delete(synchronize_session=False)
+        db.session.commit()

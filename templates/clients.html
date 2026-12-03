@@ -1,13 +1,22 @@
 {% extends 'base.html' %}
 {% block title %}Clients{% endblock %}
 {% block content %}
-<div class="topbar"><div><h1>Clients</h1><div class="muted">{{ clients|length }} {{ show if show != 'all' }} client{{ 's' if clients|length != 1 }}</div></div>
+<div class="topbar"><div><h1>Clients</h1><div class="muted">{{ clients|length }} {{ show if show != 'all' }} {{ (ENTITY_SHORT.get(entity, entity) ~ ' ') if entity }}client{{ 's' if clients|length != 1 }}</div></div>
   <div class="actions">{% if g.user.is_manager %}<a class="btn primary" href="{{ url_for('client_new') }}">+ Add client</a>{% endif %}</div></div>
 <form class="filters" method="get">
+  {% if entity %}<input type="hidden" name="type" value="{{ entity }}">{% endif %}
   <input type="search" name="q" value="{{ args.get('q','') }}" placeholder="Name, code, tax or VAT number" aria-label="Search">
   <select name="show" aria-label="Show"><option value="active">Active</option><option value="inactive" {{ 'selected' if show=='inactive' }}>Inactive</option><option value="all" {{ 'selected' if show=='all' }}>All</option></select>
   <button class="btn">Search</button>
 </form>
+{% set keep = {'q': args.get('q', ''), 'show': show} %}
+<nav class="chips" aria-label="Filter by entity type">
+  <a class="chip{{ ' on' if not entity }}" href="{{ url_for('clients', **keep) }}"{% if not entity %} aria-current="true"{% endif %}>All <span class="chip-n">{{ entity_total }}</span></a>
+  {% for e, n in entity_chips %}
+  <a class="chip{{ ' on' if entity == e }}" href="{{ url_for('clients', type=e, **keep) }}" title="{{ e }}"{% if entity == e %} aria-current="true"{% endif %}>{{ ENTITY_SHORT.get(e, e) }} <span class="chip-n">{{ n }}</span></a>
+  {% endfor %}
+  {% if entity and entity not in entity_chips|map('first')|list %}<a class="chip on" href="{{ url_for('clients', type=entity, **keep) }}" aria-current="true">{{ ENTITY_SHORT.get(entity, entity) }} <span class="chip-n">0</span></a>{% endif %}
+</nav>
 <div class="card flush"><div class="table-wrap"><table>
   <thead><tr><th>Client</th><th>Code</th><th class="hide-sm">Services</th><th>Deadline</th><th class="hide-sm">Year-end</th><th class="hide-sm">Tax no.</th><th class="hide-sm">VAT</th><th class="hide-sm">Partner</th><th class="right">Open tasks</th><th class="right">Overdue</th></tr></thead>
   <tbody>
@@ -21,6 +30,6 @@
       <td class="hide-sm">{{ c.partner.display_name if c.partner else '' }}</td>
       <td class="right num">{{ open_counts.get(c.id, 0) }}</td>
       <td class="right num">{% if overdue_counts.get(c.id) %}<span class="badge overdue">⚠ {{ overdue_counts[c.id] }}</span>{% else %}0{% endif %}</td></tr>
-  {% else %}<tr><td colspan="10" class="empty">No clients yet.{% if g.user.is_manager %} <a href="{{ url_for('client_new') }}">Add your first client</a>.{% endif %}</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="10" class="empty">{% if entity or args.get('q') %}No clients match this filter. <a href="{{ url_for('clients', show=show) }}">Show all</a>{% else %}No clients yet.{% if g.user.is_manager %} <a href="{{ url_for('client_new') }}">Add your first client</a>.{% endif %}{% endif %}</td></tr>{% endfor %}
   </tbody></table></div></div>
 {% endblock %}

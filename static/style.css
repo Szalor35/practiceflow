@@ -431,3 +431,12 @@ dl.props dd { margin: 0; }
 .brand-preview .pv-nav { background: var(--nav-bg); color: #fff; padding: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .brand-preview .pv-nav .brand { padding: 0; font-size: 14px; }
 .brand-preview .pv-main { padding: 14px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+
+/* Clients: entity-type filter chips */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.chips .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 13px; white-space: nowrap; }
+.chips .chip:hover { text-decoration: none; border-color: var(--accent); }
+.chips .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chips .chip-n { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-2); }
+.chips .chip.on .chip-n { color: inherit; opacity: .85; }

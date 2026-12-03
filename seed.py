@@ -502,6 +502,7 @@ def seed_demo(today):
         ("Jacaranda Interiors", 2), ("Karoo Farm Holdings", 8), ("Lowveld Citrus Exporters", 2),
         ("Mopane Media", 2), ("Ndlovu Construction", 2),
     ]
+    DEMO_ENTITY = {2: "Trust", 5: "Sole proprietor", 8: "Individual", 10: "Trust"}
     templates = TaskTemplate.query.all()
     clients = []
     for i, (cname, ye) in enumerate(client_names):
@@ -510,7 +511,7 @@ def seed_demo(today):
         if c:
             clients.append(c)
             continue
-        c = Client(name=cname, code=code, year_end_month=ye, anniversary_month=rnd.randint(1, 12), entity_type="Company",
+        c = Client(name=cname, code=code, year_end_month=ye, anniversary_month=rnd.randint(1, 12), entity_type=DEMO_ENTITY.get(i, "Close Corporation" if cname.endswith(" CC") else "Company"),
                    tax_number=f"9{rnd.randint(100000000, 999999999)}",
                    vat_number=f"4{rnd.randint(100000000, 999999999)}", active=True,
                    partner_id=partners[i % len(partners)].id, deadline_day=(15, 25)[i % 2],

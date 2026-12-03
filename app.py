@@ -30,6 +30,9 @@ from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from models import (
+    ENTITY_SHORT,
+    ENTITY_TYPES,
+    normalize_entity_type,
     DONE_STATUSES,
     FREQUENCIES,
     OPEN_STATUSES,
@@ -171,6 +174,18 @@ def _migrate_task_unique_key():
             conn.execute(text("ALTER TABLE task ADD CONSTRAINT uq_service_period_run UNIQUE (service_id, period, run_key)"))
 
 
+def _normalize_entity_types():
+    """Tidy entity types typed differently ('cc', 'Pty Ltd', 'NPO') so the Clients filter groups them."""
+    changed = False
+    for (value,) in db.session.query(Client.entity_type).distinct().all():
+        fixed = normalize_entity_type(value)
+        if value and fixed != value:
+            Client.query.filter(Client.entity_type == value).update({"entity_type": fixed}, synchronize_session=False)
+            changed = True
+    if changed:
+        db.session.commit()
+
+
 def _migrate(app):
     """Add columns introduced after the first release to an existing database."""
     from sqlalchemy import inspect, text
@@ -280,6 +295,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.create_all()
         _migrate(app)
         _ensure_services()
+        _normalize_entity_types()
         # A brand-new (production) database sets itself up with the default workflows, jobs and services.
         if not Division.query.first() and os.environ.get("AUTO_SEED", "1") == "1":
             from seed import seed_defaults
@@ -445,6 +461,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
             "VAT_CATEGORIES": VAT_CATEGORIES,
+            "ENTITY_TYPES": ENTITY_TYPES,
             "VAT_FREQUENCY": VAT_FREQUENCY,
             "WEEKDAYS": WEEKDAYS,
             "WAGES_FREQUENCIES": WAGES_FREQUENCIES,
@@ -1233,6 +1250,18 @@ def create_app(test_config: dict | None = None) -> Flask:
             like = f"%{request.args['q'].strip()}%"
             q = q.filter(or_(Client.name.ilike(like), Client.code.ilike(like), Client.tax_number.ilike(like),
                              Client.vat_number.ilike(like)))
+        # Entity-type chips: counts for the current search, standard types first, then any others in use
+        type_counts = {}
+        for (et,) in q.with_entities(Client.entity_type).all():
+            et = et or "Not set"
+            type_counts[et] = type_counts.get(et, 0) + 1
+        entity_chips = [(e, type_counts[e]) for e in ENTITY_TYPES if e in type_counts]
+        entity_chips += sorted((e, n) for e, n in type_counts.items() if e not in ENTITY_TYPES)
+        entity = request.args.get("type", "")
+        if entity == "Not set":
+            q = q.filter(or_(Client.entity_type.is_(None), Client.entity_type == ""))
+        elif entity:
+            q = q.filter(Client.entity_type == entity)
         items = q.order_by(Client.name).all()
         open_counts = dict(
             scope_tasks(db.session.query(Task.client_id, db.func.count(Task.id)), g.user)
@@ -1243,13 +1272,15 @@ def create_app(test_config: dict | None = None) -> Flask:
             .filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today()).group_by(Task.client_id).all()
         )
         return render_template("clients.html", clients=items, show=show, open_counts=open_counts,
-                               overdue_counts=overdue_counts, args=request.args)
+                               overdue_counts=overdue_counts, args=request.args, entity=entity,
+                               entity_chips=entity_chips, entity_total=sum(type_counts.values()),
+                               ENTITY_SHORT=ENTITY_SHORT)
 
     def save_client_from_form(c: Client):
         f = request.form
         c.name = f.get("name", "").strip()
         c.code = f.get("code", "").strip() or None
-        c.entity_type = f.get("entity_type", "").strip()
+        c.entity_type = normalize_entity_type(f.get("entity_type")) or "Company"
         c.registration_number = f.get("registration_number", "").strip()
         c.tax_number = f.get("tax_number", "").strip()
         c.vat_number = f.get("vat_number", "").strip()

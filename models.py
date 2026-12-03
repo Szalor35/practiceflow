@@ -84,6 +84,34 @@ def status_for_stage(stages: list[dict], idx: int, returned: bool = False) -> st
 
 
 # --------------------------------------------------------------------------- VAT (SARS categories)
+# Client entity types (Clients filter, client form, import sheet). Short labels are used on the filter chips.
+ENTITY_TYPES = ["Company", "Close Corporation", "Trust", "Individual", "Sole proprietor", "Partnership",
+                "NPC / NPO", "Body corporate / HOA"]
+ENTITY_SHORT = {"Close Corporation": "CC", "Sole proprietor": "Sole prop.", "Body corporate / HOA": "Body corporate"}
+_ENTITY_ALIASES = {
+    "company": "Company", "pty": "Company", "pty ltd": "Company", "(pty) ltd": "Company", "private company": "Company",
+    "ltd": "Company", "limited": "Company", "public company": "Company", "inc": "Company",
+    "cc": "Close Corporation", "close corporation": "Close Corporation", "close corp": "Close Corporation",
+    "trust": "Trust", "family trust": "Trust", "business trust": "Trust", "inter vivos trust": "Trust",
+    "individual": "Individual", "person": "Individual", "natural person": "Individual",
+    "sole proprietor": "Sole proprietor", "sole prop": "Sole proprietor", "sole trader": "Sole proprietor",
+    "partnership": "Partnership",
+    "npc": "NPC / NPO", "npo": "NPC / NPO", "npc / npo": "NPC / NPO", "non-profit": "NPC / NPO",
+    "non profit": "NPC / NPO", "pbo": "NPC / NPO",
+    "body corporate": "Body corporate / HOA", "body corporate / hoa": "Body corporate / HOA", "hoa": "Body corporate / HOA",
+    "home owners association": "Body corporate / HOA", "homeowners association": "Body corporate / HOA",
+}
+
+
+def normalize_entity_type(value) -> str:
+    """'cc', 'Pty Ltd', 'NPO' ... -> the standard entity type; anything unknown is kept as typed."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    key = text.lower().rstrip(".")
+    return _ENTITY_ALIASES.get(key) or next((e for e in ENTITY_TYPES if e.lower() == key), text)
+
+
 VAT_CATEGORIES = [
     ("", "Not VAT registered"),
     ("A", "Two-monthly – periods ending Jan, Mar, May, Jul, Sep, Nov (Category A)"),

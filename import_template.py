@@ -10,6 +10,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from models import ENTITY_TYPES
+
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
 VAT_CHOICES = ["Not registered", "Monthly", "Two-monthly (Jan, Mar, May...)", "Two-monthly (Feb, Apr, Jun...)",
@@ -19,8 +21,7 @@ YES_NO = ["Yes", "No"]
 WAGES_CHOICES = ["None", "Weekly", "Bi-weekly"]
 WEEKDAY_CHOICES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 TIMING_CHOICES = ["In the due week", "Spread to the due date"]
-ENTITY_CHOICES = ["Company", "Close Corporation", "Trust", "Sole proprietor", "Partnership", "Individual", "NPC",
-                  "Body corporate / HOA"]
+ENTITY_CHOICES = ENTITY_TYPES
 
 # (header, width, required, note)
 STAFF_COLS = [

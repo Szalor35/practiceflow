@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 
 from import_template import CLIENT_COLS, MONTHS, SERVICE_COLS, STAFF_COLS, VAT_CHOICES, WEEKDAY_CHOICES
 from models import (
+    normalize_entity_type,
     Client,
     ClientService,
     ClientSubscription,
@@ -216,7 +217,7 @@ def parse(path, allowed_domains=()) -> ImportResult:
             continue
         codes.add(code)
         res.clients.append((r, dict(
-            code=code, name=name, entity_type=_s(row["Entity type"]) or "Company",
+            code=code, name=name, entity_type=normalize_entity_type(row["Entity type"]) or "Company",
             registration_number=_s(row["Registration no."]), tax_number=_s(row["Income tax no."]),
             vat_number=_s(row["VAT no."]), paye_number=_s(row["PAYE ref."]), year_end_month=ye,
             anniversary_month=anniv, deadline_day=int(deadline), vat_category=VAT_MAP[vat_text.replace("…", "...")],
