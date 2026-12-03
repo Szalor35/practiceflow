@@ -238,6 +238,10 @@ class User(db.Model):
     wb_lead_other = db.Column(db.Integer, default=0)  # lead weeks, clients due on other days
     wb_review_hours = db.Column(db.Float, default=0.0)  # standing review hours per week
     wb_unbillable_hours = db.Column(db.Float, default=1.0)  # allowed unbillable hours per week
+    # Google Tasks (partners' 'to invoice' list in Gmail) - refresh token is stored encrypted
+    gtasks_refresh_token = db.Column(db.Text)
+    gtasks_list_id = db.Column(db.String(200))
+    gtasks_connected_at = db.Column(db.DateTime)
 
     division = db.relationship("Division", foreign_keys=[division_id])
 
@@ -785,3 +789,21 @@ def get_brand() -> dict:
     except Exception:  # noqa: BLE001 - table may not exist yet during start-up
         pass
     return vals
+
+
+class InvoiceReminder(db.Model):
+    """'Invoice the client' for the client's partner, created when an annual job reaches its invoice stage."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), nullable=False, unique=True)
+    partner_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    status = db.Column(db.String(10), default="open")  # open / done
+    created_at = db.Column(db.DateTime, default=utcnow)
+    sent_at = db.Column(db.DateTime)  # added to Google Tasks
+    done_at = db.Column(db.DateTime)
+    google_task_id = db.Column(db.String(200))
+    google_list_id = db.Column(db.String(200))
+    error = db.Column(db.Text, default="")
+
+    task = db.relationship("Task")
+    partner = db.relationship("User")

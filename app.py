@@ -202,6 +202,9 @@ def _migrate(app):
         ("user", "wb_lead_other", "INTEGER DEFAULT 0"),
         ("user", "wb_review_hours", "FLOAT DEFAULT 0"),
         ("user", "wb_unbillable_hours", "FLOAT DEFAULT 1"),
+        ("user", "gtasks_refresh_token", "TEXT"),
+        ("user", "gtasks_list_id", "VARCHAR(200)"),
+        ("user", "gtasks_connected_at", "TIMESTAMP"),
         ("client", "pay_salaries", "BOOLEAN DEFAULT FALSE"),
         ("client", "salary_pay_day", "INTEGER"),
         ("client", "wages_frequency", "VARCHAR(10) DEFAULT ''"),
@@ -503,6 +506,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.route("/auth/google")
     def auth_google():
+        session.pop("oauth_purpose", None)
         redirect_uri = url_for("auth_callback", _external=True)
         kwargs = {"prompt": "select_account"}
         if len(app.config["ALLOWED_DOMAINS"]) == 1:
@@ -531,6 +535,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.route("/auth/callback")
     def auth_callback():
         nxt = session.get("next")
+        if session.get("oauth_purpose") == "gtasks" and g.user:
+            return gtasks_callback()
         try:
             token = oauth.google.authorize_access_token()
         except Exception as exc:  # noqa: BLE001 - surface any OAuth failure to the user
@@ -557,6 +563,70 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("login"))
         sign_in(user)
         return redirect(safe_next(nxt))
+
+    # ---- Google Tasks (partners connect their own task list in Gmail)
+    @app.route("/integrations/google-tasks/connect", methods=["POST"])
+    @login_required
+    def gtasks_connect():
+        import gtasks
+        session["oauth_purpose"] = "gtasks"
+        return oauth.google.authorize_redirect(
+            url_for("auth_callback", _external=True), scope=f"openid email {gtasks.TASKS_SCOPE}",
+            access_type="offline", prompt="consent", include_granted_scopes="true", login_hint=g.user.email)
+
+    def gtasks_callback():
+        import gtasks
+        session.pop("oauth_purpose", None)
+        try:
+            token = oauth.google.authorize_access_token()
+        except Exception as exc:  # noqa: BLE001
+            app.logger.warning("Google Tasks connect failed: %s", exc)
+            flash("Connecting Google Tasks didn't work: " + oauth_error_message(exc), "error")
+            return redirect(url_for("dashboard"))
+        email = ((token.get("userinfo") or {}).get("email") or "").lower()
+        if email != g.user.email:
+            flash(f"Please connect your own Google account ({g.user.email}).", "error")
+            return redirect(url_for("dashboard"))
+        if gtasks.TASKS_SCOPE not in (token.get("scope") or "") or not token.get("refresh_token"):
+            flash("Google didn't give AddFlo access to your tasks – please try again and tick “See, edit, create and "
+                  "delete your Google Tasks”.", "error")
+            return redirect(url_for("dashboard"))
+        g.user.gtasks_refresh_token = gtasks.encrypt(token["refresh_token"])
+        g.user.gtasks_list_id, g.user.gtasks_connected_at = None, utcnow()
+        db.session.commit()
+        sent = gtasks.push_pending(os.environ.get("APP_URL", request.host_url))
+        flash("Google Tasks connected. Invoice reminders now appear in Gmail's task list “AddFlo – to invoice”."
+              + (f" {sent['sent']} waiting reminder(s) were added." if sent["sent"] else ""), "success")
+        return redirect(url_for("dashboard"))
+
+    @app.route("/integrations/google-tasks/disconnect", methods=["POST"])
+    @login_required
+    def gtasks_disconnect():
+        import gtasks
+        refresh = gtasks.decrypt(g.user.gtasks_refresh_token or "")
+        if refresh:
+            try:
+                import requests as _rq
+                _rq.post("https://oauth2.googleapis.com/revoke", params={"token": refresh}, timeout=10)
+            except Exception:  # noqa: BLE001 - disconnect locally regardless
+                pass
+        g.user.gtasks_refresh_token = g.user.gtasks_list_id = g.user.gtasks_connected_at = None
+        db.session.commit()
+        flash("Google Tasks disconnected.", "success")
+        return redirect(url_for("dashboard"))
+
+    @app.route("/invoices/<int:rem_id>/done", methods=["POST"])
+    @login_required
+    def invoice_done(rem_id):
+        import gtasks
+        from models import InvoiceReminder
+        rem = db.session.get(InvoiceReminder, rem_id) or abort(404)
+        if g.user.id != rem.partner_id and not g.user.is_admin:
+            abort(403)
+        gtasks.mark_done(rem, g.user, "marked invoiced in AddFlo")
+        db.session.commit()
+        flash(f"{rem.task.client.name if rem.task.client else rem.task.title}: marked as invoiced.", "success")
+        return redirect(url_for("dashboard"))
 
     @app.route("/auth/dev", methods=["POST"])
     def auth_dev():
@@ -609,6 +679,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             to_review=to_review,
             pipelines=pipeline_summary(today(), g.user),
             my_week=wb_trainee_week(g.user, wb_this_week()) if g.user.on_whiteboard else None,
+            to_invoice=to_invoice_list(),
             **data,
         )
 
@@ -824,9 +895,20 @@ def create_app(test_config: dict | None = None) -> Flask:
             db.session.rollback()
             flash(str(exc), "error")
             return redirect(back)
+        after_stage_change(t)
         db.session.commit()
         flash(msg, "success")
         return redirect(back)
+
+    def after_stage_change(t):
+        """Side effects of a job changing stage: the partner's invoice reminder (Google Tasks)."""
+        import gtasks
+        if gtasks.on_stage_entered(t):
+            db.session.flush()
+            try:
+                gtasks.push_pending(os.environ.get("APP_URL", request.host_url))
+            except Exception as exc:  # noqa: BLE001 - the reminder stays open and is retried by the daily job
+                app.logger.warning("Invoice reminder not sent yet: %s", exc)
 
     def attach_files(t: Task, files, action: str, note_id: int | None):
         """Store uploaded files and link them to the update this action just logged."""
@@ -879,6 +961,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         except StageError as exc:
             db.session.rollback()
             return {"ok": False, "error": str(exc)}, 400
+        after_stage_change(t)
         db.session.commit()
         flash(f"{t.client.name if t.client else t.title}: {msg}", "success")
         return {"ok": True, "message": msg}
@@ -963,6 +1046,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         if ticked or unticked:
             log = [f"☑ {x}" for x in ticked] + [f"☐ {x} (unticked)" for x in unticked]
             db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, stage=scope, comment="\n".join(log)))
+        import gtasks
+        gtasks.on_checklist_saved(t, g.user)
         if t.status == "not_started" and done and not t.stage_defs:
             db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, old_status=t.status, new_status="in_progress",
                                       comment="Checklist started"))
@@ -1568,6 +1653,24 @@ def create_app(test_config: dict | None = None) -> Flask:
                                reallocate=wb_reallocate(today()) if not only and not readonly else [],
                                all_trainees=trainees, readonly=readonly)
 
+    def to_invoice_list():
+        """Open invoice reminders for this partner (synced with Gmail at most every 10 minutes)."""
+        from models import InvoiceReminder
+        if not g.user.is_manager:
+            return None
+        if g.user.gtasks_refresh_token:
+            last = session.get("gtasks_synced", 0)
+            now = datetime.utcnow().timestamp()
+            if now - last > 600:
+                session["gtasks_synced"] = now
+                try:
+                    import gtasks
+                    gtasks.sync_from_google(g.user)
+                except Exception as exc:  # noqa: BLE001
+                    app.logger.warning("Google Tasks sync failed: %s", exc)
+        return (InvoiceReminder.query.filter_by(partner_id=g.user.id, status="open")
+                .order_by(InvoiceReminder.created_at).all())
+
     def wb_section_clients():
         """Clients offered on a spare row: those with a service in that section's department."""
         from services import WB_DIVISION_SECTIONS
@@ -1881,7 +1984,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         got = request.headers.get("X-Cron-Token", "")
         if not expected or not secrets.compare_digest(got, expected):
             abort(403)
-        return send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url), brand()["name"])
+        import gtasks
+        out = send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url), brand()["name"])
+        try:
+            out["invoice_reminders"] = gtasks.push_pending(os.environ.get("APP_URL", request.host_url))
+            out["invoiced_in_gmail"] = gtasks.sync_from_google()
+        except Exception as exc:  # noqa: BLE001
+            app.logger.warning("Invoice reminder sync failed: %s", exc)
+        return out
 
     @app.cli.command("send-reminders")
     def cli_send_reminders():

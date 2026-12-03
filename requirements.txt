@@ -7,3 +7,4 @@ python-dotenv>=1.0
 gunicorn>=22.0
 pytest>=8.0
 google-cloud-storage>=2.10  # only used when UPLOAD_BUCKET is set
+cryptography>=42

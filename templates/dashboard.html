@@ -126,6 +126,29 @@
   </div>
 
   <div class="stack">
+    {% if to_invoice is not none and (to_invoice or g.user.is_partner) %}
+    <section class="card">
+      <div class="card-head"><h2>To invoice</h2>{% if to_invoice %}<span class="badge">{{ to_invoice|length }}</span>{% endif %}</div>
+      <ul class="list">
+      {% for r in to_invoice %}
+        <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=r.task.id) }}">{{ r.task.client.name if r.task.client else r.task.title }}</a>
+            <div class="cell-sub">{{ r.task.title }} · in finalisation since {{ r.created_at|dt }}{% if r.google_task_id %} · in Google Tasks{% endif %}</div></div>
+          <form method="post" action="{{ url_for('invoice_done', rem_id=r.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn sm" title="Marks 'Invoice client' as done on the job and in Google Tasks">Invoiced ✓</button></form></li>
+      {% else %}<li class="empty">Nothing to invoice right now.</li>{% endfor %}
+      </ul>
+      <div class="small" style="margin-top:8px">
+        {% if g.user.gtasks_refresh_token %}
+          <span class="muted">✓ Google Tasks connected – reminders appear in Gmail's task list “AddFlo – to invoice”.</span>
+          <form method="post" action="{{ url_for('gtasks_disconnect') }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn sm" style="margin-left:6px">Disconnect</button></form>
+        {% else %}
+          <form method="post" action="{{ url_for('gtasks_connect') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn sm primary">Connect Google Tasks</button>
+            <span class="help">Get these as tasks in Gmail (AddFlo can only see and edit your Google Tasks).</span></form>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
     {% if my_week %}
     <section class="card">
       <div class="card-head"><h2>My week</h2><a class="small" href="{{ url_for('whiteboard_mine') }}">My whiteboard →</a></div>

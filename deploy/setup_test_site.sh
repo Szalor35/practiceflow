@@ -77,7 +77,7 @@ SCHED_REGION="europe-west1"   # Cloud Scheduler isn't offered in every region; i
 say "Enabling the Google Cloud services (first time takes a minute)"
 gcloud services enable run.googleapis.com sqladmin.googleapis.com secretmanager.googleapis.com \
   cloudbuild.googleapis.com artifactregistry.googleapis.com storage.googleapis.com \
-  cloudscheduler.googleapis.com iam.googleapis.com >/dev/null
+  cloudscheduler.googleapis.com iam.googleapis.com tasks.googleapis.com >/dev/null
 
 say "Service account for the website"
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || \

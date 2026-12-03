@@ -120,6 +120,19 @@ When you tick **Payroll** on a client, you set:
 **EMP201** is one job per client per month covering all that month's pay runs: prepared → submitted on eFiling → loaded / paid. It is due on the **7th of the following month**.
 EMP501 interim and annual reconciliations have their own stages, including a manager review.
 
+## Invoice reminders in Gmail (Google Tasks)
+
+When an annual engagement reaches the stage with the **"Invoice client"** tick-box (Finalisation), the client's **partner** gets an invoice reminder:
+- **On their AddFlo dashboard**, in the **To invoice** card, with an **Invoiced ✓** button.
+- **In Gmail's task list**, if they clicked **Connect Google Tasks** on that card. It's a list called **"AddFlo – to invoice"**, with a link to the job and a due date 3 days out.
+
+It stays in sync both ways:
+- Ticking the task in Gmail ticks **Invoice client** on the job. This syncs when the partner opens AddFlo, and daily.
+- Ticking **Invoice client** in AddFlo, or clicking **Invoiced ✓**, completes the Google task.
+
+AddFlo only gets permission for Google Tasks, never email. The token is stored encrypted, and a partner can disconnect any time.
+The Google Tasks API is enabled by the setup script.
+
 ## Screenshots and files on comments
 
 Every stage comment and workflow action (for example *Client responded*, *Approve*, *Send back* or *Clear note*) can have files attached.

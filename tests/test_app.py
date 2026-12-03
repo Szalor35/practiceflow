@@ -1231,3 +1231,92 @@ def test_stay_signed_in_30_days(app):
     assert c.get("/").status_code == 302
     with app.app_context():
         u = User.query.filter_by(email="aisha.patel@example.com").first(); u.active = True; db.session.commit()
+
+
+def test_invoice_reminders_google_tasks(app, monkeypatch):
+    """Reaching Finalisation creates the partner's invoice task in Google Tasks; ticking either side closes both."""
+    import gtasks
+    from models import Client, ClientService, InvoiceReminder, Service, User
+    from services import generate_tasks_for_period
+    calls = []
+    google = {"status": "needsAction"}
+
+    def fake_api(user, method, path, json=None, params=None):
+        calls.append((user.email, method, path, json))
+        if path == "/users/@me/lists" and method == "GET":
+            return {"items": []}
+        if path == "/users/@me/lists" and method == "POST":
+            return {"id": "LIST1", "title": json["title"]}
+        if method == "POST":
+            return {"id": "GT1"}
+        if method == "GET":
+            return dict(google)
+        return {}
+    monkeypatch.setattr(gtasks, "api", fake_api)
+    with app.app_context():
+        comp = Service.query.filter_by(name="Compilation").one()
+        kab = User.query.filter_by(email="kabelo.molefe@example.com").first()
+        meg = User.query.filter_by(email="megan.smith@example.com").first()
+        riaan = User.query.filter_by(email="riaan.venter@example.com").first()
+        riaan.gtasks_refresh_token = gtasks.encrypt("refresh-abc")      # partner has connected Google Tasks
+        c = Client(name="Invoice Me (Pty) Ltd", code="INVME", year_end_month=2, deadline_day=25, partner_id=riaan.id, active=True)
+        db.session.add(c); db.session.flush()
+        cs = ClientService(client_id=c.id, template_id=comp.templates[0].id, assignee_id=kab.id, reviewer_id=meg.id)
+        db.session.add(cs); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])
+        t = Task.query.filter_by(client_id=c.id).one()
+        # jump to the stage before Finalisation (Client approval), checklist ticked
+        t.stage, t.status = "Client approval", "awaiting_client"
+        items = t.checklist
+        for i in items:
+            if i.get("stage") == "Client approval":
+                i["done"] = True
+        t.checklist = items; db.session.commit()
+        tid, rid, comp_tid, kab_id, meg_id = t.id, riaan.id, comp.templates[0].id, kab.id, meg.id
+        assert gtasks.decrypt(riaan.gtasks_refresh_token) == "refresh-abc"      # stored encrypted
+        assert "refresh-abc" not in riaan.gtasks_refresh_token
+    k = app.test_client(); login(k, "kabelo.molefe@example.com")
+    k.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "complete", "comment": "Signed AFS received"})
+    with app.app_context():
+        rem = InvoiceReminder.query.filter_by(task_id=tid).one()
+        assert rem.partner_id == rid and rem.status == "open" and rem.google_task_id == "GT1"
+    created = [c for c in calls if c[1] == "POST" and c[2] == "/lists/LIST1/tasks"]
+    assert any(c[0] == "riaan.venter@example.com" and "Invoice Invoice Me (Pty) Ltd" in c[3]["title"] for c in created)
+    # the partner sees it on the dashboard
+    p = app.test_client(); login(p, "riaan.venter@example.com")
+    assert "Invoice Me (Pty) Ltd" in p.get("/").get_data(as_text=True)
+    # partner ticks it in Gmail -> AddFlo ticks 'Invoice client' on the job
+    google["status"] = "completed"
+    with app.app_context():
+        assert gtasks.sync_from_google() >= 1
+        t = db.session.get(Task, tid)
+        inv = next(i for i in t.checklist if i["item"].lower() == "invoice client")
+        assert inv["done"] and InvoiceReminder.query.filter_by(task_id=tid).one().status == "done"
+    # a partner who hasn't connected still gets the in-app reminder (no Google call)
+    with app.app_context():
+        lz = User.query.filter_by(email="lindiwe.zulu@example.com").first()
+        c2 = Client(name="No Gmail Co", code="NOGM", year_end_month=2, deadline_day=25, partner_id=lz.id, active=True)
+        db.session.add(c2); db.session.flush()
+        cs2 = ClientService(client_id=c2.id, template_id=comp_tid, assignee_id=kab_id, reviewer_id=meg_id)
+        db.session.add(cs2); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs2.id])
+        t2 = Task.query.filter_by(client_id=c2.id).one()
+        t2.stage, t2.status = "Client approval", "awaiting_client"
+        items = t2.checklist
+        for i in items:
+            if i.get("stage") == "Client approval":
+                i["done"] = True
+        t2.checklist = items; db.session.commit()
+        t2id = t2.id
+    before = len(calls)
+    k.post(f"/tasks/{t2id}/move", data={"csrf_token": "tok", "target": 6})    # drag into Finalisation
+    with app.app_context():
+        rem2 = InvoiceReminder.query.filter_by(task_id=t2id).one()
+        assert rem2.status == "open" and rem2.google_task_id is None and len(calls) == before
+    # the trainee ticks 'Invoice client' in AddFlo -> the reminder closes
+    with app.app_context():
+        t2 = db.session.get(Task, t2id)
+        idx = next(i for i, it in enumerate(t2.checklist) if it["item"].lower() == "invoice client")
+    k.post(f"/tasks/{t2id}/checklist", data={"csrf_token": "tok", "scope": "Finalisation", "done": [str(idx)]})
+    with app.app_context():
+        assert InvoiceReminder.query.filter_by(task_id=t2id).one().status == "done"
