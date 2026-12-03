@@ -39,16 +39,30 @@ ask_valid() {
 say "Settings  (press Enter to accept the value in [brackets])"
 CURRENT_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
 [[ "$CURRENT_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || CURRENT_PROJECT=""
-ask_valid PROJECT_ID "Google Cloud project ID" "$CURRENT_PROJECT" '^[a-z][a-z0-9-]{4,28}[a-z0-9]$' \
-  "a project ID looks like addflo-516613 (lower-case letters, digits and dashes)"
+CLIENT_RE='^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$'
+CLIENT_ID=""
+while true; do
+  read -r -p "Google Cloud project ID${CURRENT_PROJECT:+ [$CURRENT_PROJECT]} - just press Enter if it's shown: " v
+  v="$(printf '%s' "${v:-$CURRENT_PROJECT}" | tr -d '[:space:]')"; v="${v#http://}"; v="${v#https://}"; v="${v%/}"
+  if [[ "$v" =~ $CLIENT_RE ]] && [ -n "$CURRENT_PROJECT" ]; then
+    # the OAuth client ID was pasted here - keep it for later and use the current project
+    CLIENT_ID="$v"; PROJECT_ID="$CURRENT_PROJECT"
+    echo "  ✓ That's the OAuth client ID - I'll use it for that, and project $PROJECT_ID."
+    break
+  fi
+  if [[ "$v" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then PROJECT_ID="$v"; break; fi
+  echo "  ✗ That doesn't look right: a project ID looks like addflo-516613 (lower-case letters, digits and dashes)"
+done
 ask_valid REGION "Region (africa-south1 = Johannesburg)" "africa-south1" '^[a-z]+-[a-z]+[0-9]$' "e.g. africa-south1"
 ask_valid SERVICE "Website name" "addflo-test" '^[a-z][a-z0-9-]{2,40}$' "lower-case letters, digits and dashes, e.g. addflo-test"
 ask_valid DOMAINS "Google Workspace domain(s) allowed to sign in, comma separated (e.g. yourfirm.co.za)" "" \
   '^[a-z0-9.-]+\.[a-z]{2,}(,[a-z0-9.-]+\.[a-z]{2,})*$' "just the domain, e.g. addfin.co.za"
 ask_valid ADMINS "Admin email(s) - become Admin on first sign-in, comma separated" "" \
   '^[^@,]+@[^@,]+\.[a-z]{2,}(,[^@,]+@[^@,]+\.[a-z]{2,})*$' "email addresses separated by commas"
-ask_valid CLIENT_ID "Google OAuth client ID (NOT the secret; ends in .apps.googleusercontent.com)" "" \
-  '^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$' "copy the Client ID, e.g. 1234567890-abc123.apps.googleusercontent.com"
+if [ -z "$CLIENT_ID" ]; then
+  ask_valid CLIENT_ID "Google OAuth client ID (NOT the secret; ends in .apps.googleusercontent.com)" "" \
+    "$CLIENT_RE" "copy the Client ID, e.g. 1234567890-abc123.apps.googleusercontent.com"
+fi
 DOMAINS="$(printf '%s' "$DOMAINS" | tr '[:upper:]' '[:lower:]')"
 ADMINS="$(printf '%s' "$ADMINS" | tr '[:upper:]' '[:lower:]')"
 
