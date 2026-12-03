@@ -81,9 +81,28 @@ gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAc
 say "Secrets"
 gcloud secrets describe pace-secret-key >/dev/null 2>&1 || secret_put pace-secret-key "$(openssl rand -hex 32)"
 gcloud secrets describe pace-cron-token >/dev/null 2>&1 || secret_put pace-cron-token "$(openssl rand -hex 24)"
+ask_client_secret() {
+  # Google OAuth client secrets look like GOCSPX-xxxxxxxx (one line, no spaces)
+  local v
+  while true; do
+    read -r -s -p "Google OAuth client secret (hidden - paste ONLY the secret, then press Enter): " v; echo
+    v="$(printf '%s' "$v" | tr -d '[:space:]')"
+    if [[ "$v" =~ ^GOCSPX-[A-Za-z0-9_-]{10,}$ ]]; then break; fi
+    if [ -n "$v" ] && [[ "$v" =~ ^[A-Za-z0-9_-]{16,}$ ]]; then
+      read -r -p "That doesn't start with GOCSPX- like most Google client secrets. Use it anyway? [y/N]: " ok
+      [[ "$ok" =~ ^[Yy] ]] && break
+    else
+      echo "That doesn't look like a client secret. Copy just the secret (e.g. GOCSPX-...) and try again."
+    fi
+  done
+  secret_put pace-google-secret "$v"
+  echo "Saved the client secret in Secret Manager."
+}
 if ! gcloud secrets describe pace-google-secret >/dev/null 2>&1; then
-  read -r -s -p "Google OAuth client secret (hidden): " CLIENT_SECRET; echo
-  secret_put pace-google-secret "$CLIENT_SECRET"; unset CLIENT_SECRET
+  ask_client_secret
+else
+  read -r -p "Re-enter the Google OAuth client secret? Only needed if it was wrong or changed [y/N]: " again
+  [[ "$again" =~ ^[Yy] ]] && ask_client_secret
 fi
 for s in pace-secret-key pace-cron-token pace-google-secret pace-db-url; do
   gcloud secrets add-iam-policy-binding "$s" --member="serviceAccount:$SA" \
