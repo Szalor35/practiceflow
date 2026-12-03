@@ -774,3 +774,14 @@ def test_body_corporate_engagement():
     pi = next(i for i in by["In progress"]["items"] if i["item"].startswith("PI score"))
     assert pi["optional"] and sum(i["optional"] for i in by["In progress"]["items"]) == 1
     assert len(by["Client approval"]["items"]) == 5 and len(by["Finalisation"]["items"]) == 4
+
+
+def test_independent_review_engagement():
+    from seed import INDEPENDENT_REVIEW_STAGES
+    from models import parse_stages
+    st = parse_stages(INDEPENDENT_REVIEW_STAGES)
+    by = {s["name"]: s for s in st}
+    assert [s["name"] for s in st] == ["Engagement setup", "Client information", "Fieldwork", "Manager review",
+                                       "Partner review", "Client approval", "Finalisation", "Complete"]
+    assert len(by["Engagement setup"]["items"]) == 4 and len(by["Finalisation"]["items"]) == 7
+    assert not any("ProfTax" in i["item"] for i in by["Finalisation"]["items"])

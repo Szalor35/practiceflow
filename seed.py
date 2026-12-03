@@ -165,6 +165,35 @@ BODY_CORPORATE_STAGES = (
     "  - Invoice client\n"
     "Complete")
 
+INDEPENDENT_REVIEW_STAGES = (
+    "Engagement setup\n"
+    "  - Engagement letter on file\n"
+    "  - Complete assignment budget\n"
+    "  - PI score calculation\n"
+    "  - Working papers opened\n"
+    "Client information | client\n"
+    "  - Request list compiled and sent\n"
+    "  - Client information received\n"
+    "Fieldwork\n"
+    "  - Working papers completed\n"
+    "  - Draft AFS completed\n"
+    "Manager review | review\n"
+    "Partner review | partner\n"
+    "Client approval | client\n"
+    "  - Finalisation pack sent\n"
+    "  - Client approval received\n"
+    "  - Signed AFS received\n"
+    "  - Signed versions saved\n"
+    "Finalisation\n"
+    "  - Complete finalisation section and import working papers\n"
+    "  - Draftworx backup\n"
+    "  - Export TB\n"
+    "  - Export journals\n"
+    "  - Sage journals\n"
+    "  - Invoice client\n"
+    "  - Google Form\n"
+    "Complete")
+
 # name, description, board type
 DIVISIONS = [
     ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "pipeline"),
@@ -245,6 +274,7 @@ TEMPLATES = [
     ("Audit", "Annual Financials", "ye_offset", "1", 28, 5, True, "", AUDIT_STAGES),
     ("Compilation", "Annual Financials", "ye_offset", "1", 28, 5, True, "", COMPILATION_STAGES),
     ("Body corporate", "Annual Financials", "ye_offset", "1", 28, 5, True, "", BODY_CORPORATE_STAGES),
+    ("Independent review", "Annual Financials", "ye_offset", "1", 28, 5, True, "", INDEPENDENT_REVIEW_STAGES),
     # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
     ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
      "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
@@ -278,6 +308,7 @@ SERVICES = [
     ("Audit", "Annual audit of the financial statements", "afs", ["Audit"]),
     ("Compilation", "Compilation of the annual financial statements", "afs", ["Compilation"]),
     ("Body corporate", "Annual financial statements for a body corporate / HOA / NPC", "afs", ["Body corporate"]),
+    ("Independent review", "Independent review of the annual financial statements", "afs", ["Independent review"]),
     ("Tax", "Income tax returns and provisional tax", "", ["Income tax return (ITR14 / ITR12)", "Provisional tax (IRP6)"]),
     ("Secretarial", "CIPC annual returns and beneficial ownership", "", ["CIPC annual return"]),
 ]
@@ -453,7 +484,7 @@ def seed_demo(today):
                 c.wages_frequency, c.wages_weekday = "weekly", 4
             elif i in (6, 13):
                 c.wages_frequency, c.wages_weekday, c.wages_anchor = "biweekly", 4, date(2026, 1, 9)
-        wanted = [books, payroll, ["Audit", "Compilation", "Compilation", "Body corporate"][i % 4], "Tax", "Secretarial"]
+        wanted = [books, payroll, ["Audit", "Compilation", "Independent review", "Compilation", "Body corporate"][i % 5], "Tax", "Secretarial"]
         added = set()
         acc_trainee = rnd.choice(by_div["Accounting"]["staff"])
         acc_manager = by_div["Accounting"]["manager"]
