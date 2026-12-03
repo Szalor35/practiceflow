@@ -2094,6 +2094,22 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash("That upload is too large – each file can be at most 10 MB.", "error")
         return redirect(request.referrer or url_for("dashboard"))
 
+    @app.errorhandler(500)
+    def server_error(e):
+        # The real error and its traceback are already in the server log; give the user a reference to quote.
+        ref = secrets.token_hex(3).upper()
+        orig = getattr(e, "original_exception", None)
+        app.logger.error("Error reference %s on %s %s: %r", ref, request.method, request.path, orig or e)
+        try:
+            db.session.rollback()
+            return render_template("error.html", code=500,
+                                   message=f"Something went wrong on our side. Please try again, and if it keeps "
+                                           f"happening send the support person this reference: {ref}"), 500
+        except Exception:  # noqa: BLE001 - the error page itself must never fail
+            return (f"<!doctype html><meta charset=utf-8><title>Error</title><body style='font-family:sans-serif;"
+                    f"padding:40px'><h1>Something went wrong</h1><p>Please go back and try again. "
+                    f"Reference: <b>{ref}</b></p><p><a href='/'>Home</a></p>"), 500
+
     @app.errorhandler(400)
     def bad_request(e):
         return render_template("error.html", code=400, message=getattr(e, "description", "Bad request")), 400
