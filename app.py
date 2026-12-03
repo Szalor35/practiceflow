@@ -300,6 +300,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not Division.query.first() and os.environ.get("AUTO_SEED", "1") == "1":
             from seed import seed_defaults
             seed_defaults()
+        # Gunicorn starts the app once (--preload) and then forks worker processes. Connections opened during
+        # start-up must not be shared with the workers - two processes on one connection garble each other's
+        # replies ("lost synchronization with server"). Close them here, and give each worker a fresh pool.
+        db.session.remove()
+        engine = db.engine
+        engine.dispose()
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(after_in_child=lambda: engine.dispose(close=False))
 
     # ------------------------------------------------------------------ helpers
     def today() -> date:
