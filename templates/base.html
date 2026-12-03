@@ -20,6 +20,7 @@
 {%- elif name == 'users' %}<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.4"/>
 {%- elif name == 'flow' %}<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>
 {%- elif name == 'bell' %}<path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/>
+{%- elif name == 'cal' %}<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="M7 13h3v3H7z"/>
 {%- elif name == 'gen' %}<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v6M9 15h6"/>
 {%- endif -%}
 </svg>
@@ -46,6 +47,11 @@
     {% for d in nav_workflows %}
     <a href="{{ url_for('workflow', division_id=d.id) }}" class="{{ 'active' if (ep == 'workflow' and request.view_args.division_id == d.id) or (ep == 'board' and request.args.get('all') and request.args.get('division') == d.id|string) }}">{{ icon('flow' if d.is_pipeline else 'tasks') }} {{ d.name }}</a>
     {% endfor %}
+    {% if g.user.is_manager %}
+    <div class="section">Planning</div>
+    <a href="{{ url_for('planning') }}" class="{{ 'active' if ep == 'planning' }}">{{ icon('cal') }} Annual planning</a>
+    <a href="{{ url_for('whiteboard') }}" class="{{ 'active' if ep == 'whiteboard' }}">{{ icon('board') }} Whiteboard</a>
+    {% endif %}
     {% if g.user.is_manager %}
     <div class="section">Manage</div>
     <a href="{{ url_for('generate') }}" class="{{ 'active' if ep == 'generate' }}">{{ icon('gen') }} Monthly roll-over</a>

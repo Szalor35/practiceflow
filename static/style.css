@@ -368,3 +368,14 @@ dl.props dd { margin: 0; }
 .att img { display: block; max-width: 180px; max-height: 120px; object-fit: cover; }
 .att-file { padding: 6px 10px; font-size: 12px; }
 .att:hover { border-color: var(--accent); }
+
+/* ---------- annual planning ---------- */
+.plan-board { grid-auto-columns: minmax(230px, 1fr); }
+.plan-card { cursor: grab; }
+.plan-card.dragging { opacity: .5; }
+.plan-col.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.plan-top { display: flex; justify-content: space-between; gap: 6px; align-items: flex-start; }
+.plan-load { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; }
+.plan-load .tag.warn { background: var(--critical-soft); color: var(--critical); }
+.plan-edit summary { cursor: pointer; list-style: none; font-size: 13px; }
+.plan-edit summary::-webkit-details-marker { display: none; }

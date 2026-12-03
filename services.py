@@ -23,6 +23,7 @@ from models import (
     db,
     status_for_stage,
     utcnow,
+    period_label,
     parse_period,
     period_str,
     vat_due_date,
@@ -718,3 +719,109 @@ def workload_summary(template: TaskTemplate, today: date, user: User | None = No
     users = {u.id: u for u in User.query.all()}
     out = [{"user": users.get(uid), **v} for uid, v in rows.items()]
     return sorted(out, key=lambda r: (-r["overdue"], -r["open"]))
+
+
+# --------------------------------------------------------------------------- annual planning
+ANNUAL_DIVISION = "Annual Financials"
+
+
+def annual_templates():
+    return (TaskTemplate.query.join(Division, TaskTemplate.division_id == Division.id)
+            .filter(Division.name == ANNUAL_DIVISION, TaskTemplate.active.is_(True),
+                    TaskTemplate.frequency == "ye_offset")
+            .order_by(TaskTemplate.name).all())
+
+
+class PlanItem:
+    """One client engagement on the planning board: an existing open job, or one that hasn't opened yet."""
+
+    def __init__(self, task=None, service=None, period=None):
+        self.task, self.service = task, service
+        self.client = task.client if task else service.client
+        self.template = task.template if task else service.template
+        self.period = task.period if task else period
+        if task:
+            self.due_date, self.assignee, self.reviewer = task.due_date, task.assignee, task.reviewer
+            self.planned_month = task.planned_month
+        else:
+            y, m = parse_period(period)
+            self.due_date = self.template.due_date_for(y, m, self.client)
+            self.assignee, self.reviewer = service.assignee, service.reviewer
+            self.planned_month = None
+
+    @property
+    def key(self):
+        return f"t{self.task.id}" if self.task else f"s{self.service.id}-{self.period}"
+
+    @property
+    def opened(self):
+        return self.task is not None
+
+    def planned_after_due(self):
+        return bool(self.planned_month and self.due_date and self.planned_month > period_str(self.due_date))
+
+
+def planning_items(user, today: date, months: int = 6, template_id: int | None = None,
+                   assignee_id: int | None = None) -> list[PlanItem]:
+    tpls = [t for t in annual_templates() if not template_id or t.id == template_id]
+    tpl_ids = [t.id for t in tpls]
+    if not tpl_ids:
+        return []
+    items = []
+    # open jobs (already opened after year-end)
+    q = scope_tasks(Task.query.filter(Task.template_id.in_(tpl_ids), Task.status.in_(OPEN_STATUSES)), user)
+    open_tasks = q.all()
+    items += [PlanItem(task=t) for t in open_tasks]
+    # engagements that open within the planning horizon but haven't been created yet
+    allowed = visible_client_ids(user)
+    existing = {(sid, p) for (sid, p) in db.session.query(Task.service_id, Task.period).filter(
+        Task.template_id.in_(tpl_ids), Task.service_id.isnot(None))}
+    services = (ClientService.query.join(Client).filter(
+        ClientService.template_id.in_(tpl_ids), ClientService.active.is_(True), Client.active.is_(True)).all())
+    for i in range(0, months + 1):
+        y, m = add_months(today.year, today.month, i)
+        p = f"{y:04d}-{m:02d}"
+        for svc in services:
+            if allowed is not None and svc.client_id not in allowed:
+                continue
+            if (svc.id, p) in existing or not svc.template.applies_to(y, m, svc.client):
+                continue
+            items.append(PlanItem(service=svc, period=p))
+    if assignee_id:
+        items = [it for it in items if it.assignee and it.assignee.id == assignee_id]
+    items.sort(key=lambda it: (it.due_date or date.max, it.client.name))
+    return items
+
+
+def plan_engagement(user, *, task_id=None, service_id=None, period=None, planned_month=None,
+                    assignee_id=None, reviewer_id=None) -> Task:
+    """Plan an engagement into a month and allocate it. Creates the job first if it hasn't opened yet."""
+    if task_id:
+        t = db.session.get(Task, task_id)
+        if not t:
+            raise StageError("Job not found.")
+    else:
+        svc = db.session.get(ClientService, service_id or 0)
+        if not svc or not period:
+            raise StageError("Engagement not found.")
+        t = Task.query.filter_by(service_id=svc.id, period=period, run_key="").first()
+        if t is None:
+            y, m = parse_period(period)
+            _create_task(svc, svc.template, svc.client, period, y, m, "", None, None)
+            db.session.flush()
+            t = Task.query.filter_by(service_id=svc.id, period=period, run_key="").one()
+    changes = []
+    if planned_month != t.planned_month:
+        t.planned_month = planned_month or None
+        changes.append(f"Planned for {period_label(planned_month)}" if planned_month else "Removed from the plan")
+    if assignee_id is not None and assignee_id != t.assignee_id:
+        u = db.session.get(User, assignee_id) if assignee_id else None
+        t.assignee_id = assignee_id or None
+        changes.append(f"Allocated to {u.display_name if u else 'nobody'}")
+    if reviewer_id is not None and reviewer_id != t.reviewer_id and t.template and t.template.requires_review:
+        u = db.session.get(User, reviewer_id) if reviewer_id else None
+        t.reviewer_id = reviewer_id or None
+        changes.append(f"Manager set to {u.display_name if u else 'nobody'}")
+    if changes:
+        db.session.add(TaskUpdate(task_id=t.id, user_id=user.id, comment="Annual planning: " + "; ".join(changes)))
+    return t

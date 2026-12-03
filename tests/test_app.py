@@ -810,3 +810,42 @@ def test_attorneys_trust_alongside_afs(app):
         generate_tasks_for_period("2027-03", service_ids=[s.id for s in cl.services if s.active])
         t = Task.query.filter_by(client_id=cid, title="Attorneys trust").one()
         assert t.due_date.isoformat() == "2027-08-31"
+
+
+def test_annual_planning(app):
+    """Plan an upcoming engagement into a month and allocate a trainee; it then appears in the trainee's work."""
+    from models import Client, ClientService, Service, User
+    with app.app_context():
+        comp = Service.query.filter_by(name="Compilation").one()
+        tpl = comp.templates[0]
+        kabelo = User.query.filter_by(email="kabelo.molefe@example.com").first()
+        from datetime import date
+        from models import add_months
+        today = date.today()
+        # a client whose year-end was last month, so the engagement opens this month (or is upcoming)
+        ye = add_months(today.year, today.month, -1)[1]
+        cl = Client(name="Plan Me (Pty) Ltd", code="PLANME", year_end_month=ye, deadline_day=25, active=True)
+        db.session.add(cl); db.session.flush()
+        cs = ClientService(client_id=cl.id, template_id=tpl.id, assignee_id=None, active=True)
+        db.session.add(cs); db.session.commit()
+        cid, sid, kid = cl.id, cs.id, kabelo.id
+        period = f"{today.year:04d}-{today.month:02d}"
+        nxt = "%04d-%02d" % add_months(today.year, today.month, 1)
+        assert not Task.query.filter_by(client_id=cid).count()
+    m = app.test_client(); login(m, "megan.smith@example.com")
+    m.post("/view", data={"csrf_token": "tok", "view": "all", "next": "/"})
+    html = m.get("/planning").get_data(as_text=True)
+    assert "Plan Me (Pty) Ltd" in html and f"s{sid}-{period}" in html             # shown before it exists
+    t = app.test_client(); login(t, "kabelo.molefe@example.com")
+    assert "Plan Me" not in t.get("/tasks?period=all").get_data(as_text=True)    # not allocated yet
+    r = m.post("/planning/plan", data={"csrf_token": "tok", "key": f"s{sid}-{period}", "planned_month": nxt,
+                                       "assignee_id": kid}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 200 and r.json["ok"]
+    with app.app_context():
+        job = Task.query.filter_by(client_id=cid).one()
+        assert job.planned_month == nxt and job.assignee_id == kid and job.stage_defs
+        assert any("Annual planning" in u.comment for u in job.updates)
+    assert "Plan Me" in t.get("/tasks?period=all").get_data(as_text=True)        # now in the trainee's work
+    # trainees can't use the planning board
+    assert t.get("/planning").status_code == 403
+    assert t.post("/planning/plan", data={"csrf_token": "tok", "key": f"t{job.id if False else 0}"}).status_code == 403

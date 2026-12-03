@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block title %}Whiteboard{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Whiteboard</h1><div class="muted">Weekly planning of trainees across Accounting, Payroll and Annual work.</div></div></div>
+<div class="card" style="max-width:720px">
+  <h2>Being designed</h2>
+  <p>This will be the trainee whiteboard: each trainee's monthly Accounting and Payroll work, plus the annual engagements planned
+    for them on <a href="{{ url_for('planning') }}">Annual planning</a>, laid out per week so you can see who is free and who is overloaded.</p>
+  <p class="muted small">It will be built to match the firm's current whiteboard.</p>
+</div>
+{% endblock %}

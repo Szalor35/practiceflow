@@ -449,6 +449,7 @@ class Task(db.Model):
     status = db.Column(db.String(30), nullable=False, default="not_started", index=True)
     stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
     run_key = db.Column(db.String(30), nullable=False, default="")  # pay runs: one job per pay date
+    planned_month = db.Column(db.String(7))  # annual planning: the month the work is scheduled for (YYYY-MM)
     pay_date = db.Column(db.Date)
     returned = db.Column(db.Boolean, default=False)  # sent back to the trainee with review notes
     vat_due = db.Column(db.Boolean, default=False)  # a VAT return falls due in this period

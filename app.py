@@ -63,6 +63,7 @@ from models import (
     parse_period,
     period_label,
     period_str,
+    add_months,
     status_for_stage,
     utcnow,
 )
@@ -93,6 +94,9 @@ from services import (
     stage_action,
     status_change_error,
     workload_summary,
+    annual_templates,
+    planning_items,
+    plan_engagement,
 )
 
 from storage import UploadError, load as storage_load, save as storage_save
@@ -181,6 +185,7 @@ def _migrate(app):
         ("task_update", "stage", "VARCHAR(120)"),
         ("task", "run_key", "VARCHAR(30) NOT NULL DEFAULT ''"),
         ("task", "pay_date", "DATE"),
+        ("task", "planned_month", "VARCHAR(7)"),
         ("client", "pay_salaries", "BOOLEAN DEFAULT FALSE"),
         ("client", "salary_pay_day", "INTEGER"),
         ("client", "wages_frequency", "VARCHAR(10) DEFAULT ''"),
@@ -1385,6 +1390,77 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("tasks", period=period))
         logs = GenerationLog.query.order_by(GenerationLog.created_at.desc()).limit(24).all()
         return render_template("generate.html", logs=logs, periods=available_periods(today()), period=current_period())
+
+    # ------------------------------------------------------------------ annual planning
+    @app.route("/planning")
+    @manager_required
+    def planning():
+        months = max(3, min(12, int_or_none(request.args.get("months")) or 6))
+        tpl_id = int_or_none(request.args.get("t"))
+        trainee_id = int_or_none(request.args.get("trainee"))
+        items = planning_items(g.user, today(), months - 1, tpl_id, trainee_id)
+        cols = []
+        for i in range(months):
+            y, m = add_months(today().year, today().month, i)
+            cols.append(f"{y:04d}-{m:02d}")
+        # anything planned for an earlier month that isn't done yet shows in the current month column
+        grouped = {"": [], **{p: [] for p in cols}}
+        for it in items:
+            pm = it.planned_month
+            if pm and pm < cols[0]:
+                pm = cols[0]
+            grouped.setdefault(pm if pm in grouped else ("" if not pm else cols[-1]), []).append(it)
+        load = {p: {} for p in cols}
+        for p in cols:
+            for it in grouped[p]:
+                name = it.assignee.display_name if it.assignee else "Unallocated"
+                load[p][name] = load[p].get(name, 0) + 1
+        soon = date.fromordinal(today().toordinal() + 60)
+        return render_template("planning.html", cols=cols, grouped=grouped, load=load, months=months,
+                               templates=annual_templates(), tpl_id=tpl_id, trainee_id=trainee_id,
+                               users=User.query.filter_by(active=True).order_by(User.name).all(), soon=soon)
+
+    @app.route("/whiteboard")
+    @manager_required
+    def whiteboard():
+        return render_template("whiteboard.html")
+
+    @app.route("/planning/plan", methods=["POST"])
+    @manager_required
+    def planning_plan():
+        f = request.form
+        pm = f.get("planned_month", "")
+        if pm and not valid_period(pm):
+            abort(400)
+        key = f.get("key", "")
+        kwargs = {"planned_month": pm or None}
+        if "assignee_id" in f:
+            kwargs["assignee_id"] = int_or_none(f.get("assignee_id"))
+        if "reviewer_id" in f:
+            kwargs["reviewer_id"] = int_or_none(f.get("reviewer_id"))
+        try:
+            if key.startswith("t"):
+                t = plan_engagement(g.user, task_id=int_or_none(key[1:]), **kwargs)
+            elif key.startswith("s") and "-" in key:
+                sid, period = key[1:].split("-", 1)
+                if not valid_period(period):
+                    abort(400)
+                t = plan_engagement(g.user, service_id=int_or_none(sid), period=period, **kwargs)
+            else:
+                abort(400)
+        except StageError as exc:
+            db.session.rollback()
+            if request.headers.get("X-Requested-With") == "fetch":
+                return {"ok": False, "error": str(exc)}, 400
+            flash(str(exc), "error")
+            return redirect(safe_next(f.get("next")))
+        db.session.commit()
+        if request.headers.get("X-Requested-With") == "fetch":
+            return {"ok": True, "task_id": t.id}
+        flash(f"{t.client.name if t.client else t.title}: " + (f"planned for {period_label(t.planned_month)}"
+              if t.planned_month else "not planned") + (f", {t.assignee.display_name}" if t.assignee else "") + ".",
+              "success")
+        return redirect(safe_next(f.get("next")))
 
     # ------------------------------------------------------------------ deadline reminders
     def app_url():

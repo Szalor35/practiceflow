@@ -1,0 +1,80 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import person with context %}
+{% block title %}Annual planning{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Annual planning</h1>
+    <div class="muted">Drag each engagement into the month it will be done, then allocate the trainee and manager.
+      Upcoming engagements that haven't opened yet are shown too, so you can plan ahead.</div></div>
+  <form class="actions" method="get">
+    <select name="t" aria-label="Engagement" onchange="this.form.submit()"><option value="">All engagements</option>{% for tp in templates %}<option value="{{ tp.id }}" {{ 'selected' if tpl_id == tp.id }}>{{ tp.name }}</option>{% endfor %}</select>
+    <select name="trainee" aria-label="Trainee" onchange="this.form.submit()"><option value="">All trainees</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if trainee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>
+    <select name="months" aria-label="Months shown" onchange="this.form.submit()">{% for n in (3, 6, 9, 12) %}<option value="{{ n }}" {{ 'selected' if months == n }}>{{ n }} months</option>{% endfor %}</select>
+  </form>
+</div>
+
+{% macro card(it) -%}
+{% set late = it.planned_after_due() %}
+{% set urgent = not it.planned_month and it.due_date and it.due_date <= soon %}
+<article class="kcard plan-card {{ 'is-overdue' if late or urgent }}" draggable="true" data-key="{{ it.key }}">
+  <div class="plan-top">
+    {% if it.task %}<a class="cell-title" href="{{ url_for('task_detail', task_id=it.task.id, back=request.full_path) }}">{{ it.client.name }}</a>{% else %}<span class="cell-title">{{ it.client.name }}</span>{% endif %}
+    <span class="tag">{{ it.template.name }}</span>
+  </div>
+  <div class="cell-sub">YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][it.client.year_end_month or 2] }} · due {{ it.due_date|d }}{% if it.client.partner %} · {{ it.client.partner.display_name }}{% endif %}</div>
+  <div class="kbadges">
+    {% if not it.opened %}<span class="tag" title="Opens {{ period_label(it.period) }}; planning it creates the job now">Opens {{ period_label(it.period) }}</span>{% elif it.task.stage %}<span class="tag">{{ it.task.stage }}</span>{% endif %}
+    {% if late %}<span class="badge overdue">⚠ planned after due date</span>{% elif urgent %}<span class="badge overdue">⚠ due soon – not planned</span>{% endif %}
+  </div>
+  <details class="plan-edit">
+    <summary>{{ person(it.assignee) }}{% if it.reviewer %} <span class="muted small">· {{ it.reviewer.display_name }}</span>{% endif %}</summary>
+    <form method="post" action="{{ url_for('planning_plan') }}" class="stack" style="gap:6px;margin-top:8px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="key" value="{{ it.key }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+      <label class="field">Month<select name="planned_month"><option value="">Not planned</option>{% for p in cols %}<option value="{{ p }}" {{ 'selected' if it.planned_month == p }}>{{ period_label(p) }}</option>{% endfor %}</select></label>
+      <label class="field">Trainee<select name="assignee_id"><option value="">Unallocated</option>{% for u in users if u.is_trainee or u.id == (it.assignee.id if it.assignee else 0) %}<option value="{{ u.id }}" {{ 'selected' if it.assignee and it.assignee.id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+      <label class="field">Manager<select name="reviewer_id"><option value="">—</option>{% for u in users if u.is_manager %}<option value="{{ u.id }}" {{ 'selected' if it.reviewer and it.reviewer.id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></label>
+      <button class="btn primary sm">Save plan</button>
+    </form>
+  </details>
+</article>
+{%- endmacro %}
+
+<div class="kanban plan-board">
+  <section class="kcol plan-col" data-month="">
+    <header><span class="kname"><span class="dot s-not_started"></span>Not planned</span><span class="kcount">{{ grouped[''] |length }}</span></header>
+    <div class="kcards">{% for it in grouped[''] %}{{ card(it) }}{% else %}<div class="kempty">Everything is planned 🎉</div>{% endfor %}</div>
+  </section>
+  {% for p in cols %}
+  <section class="kcol plan-col" data-month="{{ p }}">
+    <header><span class="kname">{{ period_label(p) }}</span><span class="kcount">{{ grouped[p]|length }}</span></header>
+    {% if load[p] %}<div class="plan-load">{% for name, n in load[p]|dictsort %}<span class="tag {{ 'warn' if n > 4 }}" title="{{ n }} engagement(s) planned">{{ name.split(' ')[0] }} {{ n }}</span>{% endfor %}</div>{% endif %}
+    <div class="kcards">{% for it in grouped[p] %}{{ card(it) }}{% else %}<div class="kempty">Drop engagements here</div>{% endfor %}</div>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+// Drag a card to another month; it is saved straight away.
+(function () {
+  let dragged = null;
+  document.querySelectorAll('.plan-card').forEach(c => {
+    c.addEventListener('dragstart', e => { dragged = c; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+    c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.querySelectorAll('.plan-col').forEach(x => x.classList.remove('drop')); });
+  });
+  document.querySelectorAll('.plan-col').forEach(col => {
+    col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('drop'); });
+    col.addEventListener('dragleave', () => col.classList.remove('drop'));
+    col.addEventListener('drop', async e => {
+      e.preventDefault(); col.classList.remove('drop');
+      if (!dragged) return;
+      const body = new FormData();
+      body.append('csrf_token', '{{ csrf_token }}'); body.append('key', dragged.dataset.key);
+      body.append('planned_month', col.dataset.month);
+      const r = await fetch('{{ url_for("planning_plan") }}', { method: 'POST', body, headers: { 'X-Requested-With': 'fetch' } });
+      if (r.ok) { location.reload(); } else { const j = await r.json().catch(() => ({})); alert(j.error || 'Could not save the plan'); }
+    });
+  });
+})();
+</script>
+{% endblock %}
