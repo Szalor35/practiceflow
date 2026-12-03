@@ -48,6 +48,7 @@ from models import (
     VAT_SHORT,
     vat_category_from_form,
     ReminderLog,
+    Setting,
     Attachment,
     Service,
     ClientSubscription,
@@ -104,7 +105,7 @@ from services import (
     wb_trainees,
 )
 
-from storage import UploadError, load as storage_load, save as storage_save
+from storage import UploadError, extension as storage_ext, load as storage_load, save as storage_save
 
 load_dotenv()
 
@@ -247,7 +248,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         ALLOWED_DOMAINS=_csv_env("ALLOWED_DOMAINS"),
         ADMIN_EMAILS=_csv_env("ADMIN_EMAILS"),
         DEV_LOGIN=os.environ.get("DEV_LOGIN") == "1",
-        FIRM_NAME=os.environ.get("FIRM_NAME", "PracticeFlow"),
+        FIRM_NAME=os.environ.get("FIRM_NAME", ""),  # optional override; normally set under Manage -> Branding
         TIMEZONE=os.environ.get("TIMEZONE", "Africa/Johannesburg"),
     )
     if test_config:
@@ -385,7 +386,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     def inject():
         return {
             "csrf_token": session.get("csrf", ""),
-            "firm_name": app.config["FIRM_NAME"],
+            "firm_name": brand()["name"],
+            "brand": brand(),
             "STATUSES": STATUSES,
             "STATUS_LABELS": STATUS_LABELS,
             "OPEN_STATUSES": OPEN_STATUSES,
@@ -406,6 +408,16 @@ def create_app(test_config: dict | None = None) -> Flask:
             "nav_workflows": nav_workflows(),
             "view_choices": view_choices(),
         }
+
+    def brand():
+        """Branding for this request (name, colours, logo), cached on g."""
+        if "brand" not in g:
+            from models import get_brand
+            b = get_brand()
+            if app.config["FIRM_NAME"] and not Setting.query.get("brand_name"):
+                b["name"] = app.config["FIRM_NAME"]
+            g.brand = b
+        return g.brand
 
     def nav_workflows():
         """Workflow menu. Trainees only see the workflows where work is allocated to them."""
@@ -1624,6 +1636,62 @@ def create_app(test_config: dict | None = None) -> Flask:
               "success")
         return redirect(safe_next(f.get("next")))
 
+    # ------------------------------------------------------------------ branding
+    HEX = __import__("re").compile(r"^#[0-9a-fA-F]{6}$")
+
+    @app.route("/brand/logo")
+    def brand_logo():
+        """The firm's logo (public - it's shown on the sign-in page)."""
+        b = brand()
+        if not b.get("logo"):
+            return redirect(url_for("static", filename="brand/logo.svg"))
+        data = storage_load(b["logo"], os.path.join(app.instance_path, "uploads"))
+        if data is None:
+            abort(404)
+        import mimetypes
+        return Response(data, mimetype=mimetypes.guess_type(b["logo"])[0] or "image/png",
+                        headers={"Cache-Control": "public, max-age=300",
+                                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+    def set_setting(key, value):
+        s = db.session.get(Setting, key)
+        if s is None:
+            s = Setting(key=key)
+            db.session.add(s)
+        s.value = value
+
+    @app.route("/branding", methods=["GET", "POST"])
+    @admin_required
+    def branding():
+        if request.method == "POST":
+            f = request.form
+            if f.get("action") == "reset":
+                for k in ("brand_name", "brand_primary", "brand_accent", "brand_logo"):
+                    s = db.session.get(Setting, k)
+                    if s:
+                        db.session.delete(s)
+                db.session.commit()
+                flash("Branding reset to the default.", "success")
+                return redirect(url_for("branding"))
+            name = (f.get("name") or "").strip()[:60]
+            if name:
+                set_setting("brand_name", name)
+            for k in ("primary", "accent"):
+                v = (f.get(k) or "").strip()
+                if v and HEX.match(v):
+                    set_setting(f"brand_{k}", v.lower())
+            fs = request.files.get("logo")
+            if fs and fs.filename:
+                if storage_ext(fs.filename) not in ("png", "jpg", "jpeg", "svg", "webp"):
+                    flash("The logo must be a PNG, JPG, SVG or WEBP image.", "error")
+                    return redirect(url_for("branding"))
+                stored, _size, _ct = storage_save(fs, os.path.join(app.instance_path, "uploads"), allow_svg=True)
+                set_setting("brand_logo", stored)
+            db.session.commit()
+            flash("Branding saved.", "success")
+            return redirect(url_for("branding"))
+        return render_template("branding.html")
+
     # ------------------------------------------------------------------ client data import (Excel)
     def import_dir():
         d = os.path.join(app.instance_path, "imports")
@@ -1696,7 +1764,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         from services import reminder_date
 
         if request.method == "POST":
-            stats = send_deadline_reminders(today(), app_url())
+            stats = send_deadline_reminders(today(), app_url(), brand()["name"])
             flash(f"{stats['emails']} reminder email(s) covering {stats['tasks']} job(s): "
                   f"{stats['delivered']} sent, {stats['failed']} not sent"
                   + ("" if mail_configured() else " (email isn't configured yet – logged only)") + ".",
@@ -1716,12 +1784,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         got = request.headers.get("X-Cron-Token", "")
         if not expected or not secrets.compare_digest(got, expected):
             abort(403)
-        return send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url))
+        return send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url), brand()["name"])
 
     @app.cli.command("send-reminders")
     def cli_send_reminders():
         """Email trainees about jobs due in 2 days (run once a day, e.g. 07:00)."""
-        click.echo(send_deadline_reminders(today(), os.environ.get("APP_URL", "")))
+        click.echo(send_deadline_reminders(today(), os.environ.get("APP_URL", ""), brand()["name"]))
 
     # ------------------------------------------------------------------ errors
     @app.errorhandler(403)

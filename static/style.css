@@ -419,3 +419,14 @@ dl.props dd { margin: 0; }
 .kcard[draggable="true"] { cursor: grab; }
 .kcard.dragging { opacity: .5; }
 .kanban .kcol.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+/* ---------- branding ---------- */
+.brand-logo { width: 30px; height: 30px; object-fit: contain; border-radius: 6px; flex: none; }
+.brand-logo.lg { width: 44px; height: 44px; }
+.login-brand { gap: 12px; align-items: center; }
+.swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+.swatch { width: 60px; height: 40px; border-radius: 8px; border: 1px solid var(--border); }
+.brand-preview { display: grid; grid-template-columns: 200px 1fr; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; max-width: 560px; }
+.brand-preview .pv-nav { background: var(--nav-bg); color: #fff; padding: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.brand-preview .pv-nav .brand { padding: 0; font-size: 14px; }
+.brand-preview .pv-main { padding: 14px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }

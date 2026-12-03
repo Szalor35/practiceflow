@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-label="Addfin Pace">
+  <defs>
+    <linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#2f6b34"/>
+      <stop offset="1" stop-color="#57ab51"/>
+    </linearGradient>
+  </defs>
+  <!-- grey bracket -->
+  <path d="M125 240 V505 H360 V595 H100 Q30 595 30 525 V155 H215 V240 Z" fill="#d1d2d4"/>
+  <!-- small grey square -->
+  <rect x="215" y="340" width="80" height="75" fill="#d1d2d4"/>
+  <!-- green frame -->
+  <path d="M215 310 V90 Q215 30 275 30 H600 V355 Q600 415 540 415 H320 V330 H520 V110 H300 V310 Z" fill="url(#g)"/>
+</svg>

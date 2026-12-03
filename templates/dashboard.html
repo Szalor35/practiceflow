@@ -53,7 +53,7 @@
 
 <div class="grid g-main">
   <div class="stack">
-    {% if division_rows or not g.user.is_trainee %}
+    {% if division_rows %}
     <section class="card">
       <div class="card-head"><h2>Monthly workflows – progress</h2><a class="small" href="{{ url_for('board', period=period, division=qdiv) }}">Open month-end board →</a></div>
       {{ status_legend() }}

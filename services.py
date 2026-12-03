@@ -666,7 +666,7 @@ def pending_reminders(today: date) -> dict:
     return out
 
 
-def send_deadline_reminders(today: date, app_url: str = "") -> dict:
+def send_deadline_reminders(today: date, app_url: str = "", app_name: str = "") -> dict:
     """Email each trainee one summary of their jobs due soon. Safe to run more than once a day."""
     from mailer import send_email
     from models import ReminderLog, period_label
@@ -691,10 +691,10 @@ def send_deadline_reminders(today: date, app_url: str = "") -> dict:
         due_days = sorted({t.due_date for t in tasks})
         subject = f"Reminder: {len(tasks)} job(s) due {due_days[0]:%d %b}" + (" and later" if len(due_days) > 1 else "")
         text = (f"Hi {first},\n\nThese jobs are due soon and are not finished yet:\n\n" + "\n".join(lines)
-                + "\n\nPlease update their status in PracticeFlow.\n")
+                + f"\n\nPlease update their status in {app_name or 'Addfin Pace'}.\n")
         html = (f"<p>Hi {first},</p><p>These jobs are due soon and are not finished yet:</p>"
                 f"<table style='border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px'>{''.join(rows)}</table>"
-                f"<p>Please update their status in PracticeFlow.</p>")
+                f"<p>Please update their status in {app_name or 'Addfin Pace'}.</p>")
         delivered, err = send_email(user.email, subject, text, html)
         for t in tasks:
             db.session.add(ReminderLog(user_id=user.id, task_id=t.id, due_date=t.due_date,

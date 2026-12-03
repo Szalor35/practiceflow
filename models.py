@@ -751,3 +751,26 @@ class WhiteboardEntry(db.Model):
     task = db.relationship("Task")
     client = db.relationship("Client")
     updated_by = db.relationship("User", foreign_keys=[updated_by_id])
+
+
+class Setting(db.Model):
+    """Firm-wide settings changed in the app (branding)."""
+
+    key = db.Column(db.String(60), primary_key=True)
+    value = db.Column(db.Text, default="")
+
+
+# Default branding (Addfin Pace). Colours can be changed under Manage -> Branding.
+# Colours taken from the Addfin logo: dark green-charcoal menu, the logo's mid green for buttons and links.
+BRAND_DEFAULTS = {"name": "Addfin Pace", "primary": "#1e2a22", "accent": "#357a38", "logo": ""}
+
+
+def get_brand() -> dict:
+    vals = dict(BRAND_DEFAULTS)
+    try:
+        for s in Setting.query.filter(Setting.key.like("brand_%")).all():
+            if s.value:
+                vals[s.key[6:]] = s.value
+    except Exception:  # noqa: BLE001 - table may not exist yet during start-up
+        pass
+    return vals

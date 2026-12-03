@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}Branding{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Branding</h1><div class="muted">The app's name, logo and colours. Status colours (green done, red overdue…) stay the same so they remain readable for everyone.</div></div></div>
+<div class="grid g-2">
+  <form method="post" enctype="multipart/form-data" class="card stack" style="gap:14px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">App name<input type="text" name="name" value="{{ brand.name }}" maxlength="60" required></label>
+    <div class="field">Logo
+      <div style="display:flex;gap:12px;align-items:center"><img class="brand-logo lg" src="{{ url_for('brand_logo') }}" alt="Current logo" style="background:var(--surface-2)">
+        <input type="file" name="logo" accept=".png,.jpg,.jpeg,.svg,.webp"></div>
+      <span class="help">PNG with a transparent background or SVG works best. It's shown in the menu, on the sign-in page and as the browser-tab icon.</span></div>
+    <div class="form-grid">
+      <label class="field">Main colour (menu)<input type="color" name="primary" value="{{ brand.primary }}" id="c-primary"></label>
+      <label class="field">Accent colour (buttons, links)<input type="color" name="accent" value="{{ brand.accent }}" id="c-accent"></label>
+    </div>
+    <div><button class="btn primary">Save branding</button></div>
+  </form>
+  <section class="card">
+    <h2>Preview</h2>
+    <div class="brand-preview" id="pv">
+      <div class="pv-nav"><div class="brand"><img class="brand-logo" src="{{ url_for('brand_logo') }}" alt=""><span>{{ brand.name }}</span></div>
+        <span style="opacity:.8">Dashboard</span><span style="background:rgba(255,255,255,.12);border-radius:6px;padding:4px 6px">Accounting</span><span style="opacity:.8">Payroll</span></div>
+      <div class="pv-main"><b>Monthly accounting</b><a href="#" onclick="return false">A link</a>
+        <div><button type="button" class="btn primary sm">Primary button</button></div>
+        <div class="progress"><div style="width:60%"></div></div></div>
+    </div>
+    <form method="post" style="margin-top:16px" onsubmit="return confirm('Reset name, logo and colours to the default?')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="reset">
+      <button class="btn sm">Reset to default</button></form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+// live preview of the colours before saving
+const pv = document.getElementById('pv');
+document.getElementById('c-primary').addEventListener('input', e => pv.style.setProperty('--nav-bg', e.target.value));
+document.getElementById('c-accent').addEventListener('input', e => pv.style.setProperty('--accent', e.target.value));
+</script>{% endblock %}

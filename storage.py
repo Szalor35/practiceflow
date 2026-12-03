@@ -31,11 +31,11 @@ def _bucket():
     return storage.Client().bucket(name)
 
 
-def save(file_storage, upload_dir: str) -> tuple[str, int, str]:
+def save(file_storage, upload_dir: str, allow_svg: bool = False) -> tuple[str, int, str]:
     """Validate and store an uploaded file. Returns (stored_name, size, content_type)."""
     original = file_storage.filename or "file"
     ext = extension(original)
-    if ext not in ALLOWED_EXTENSIONS:
+    if ext not in ALLOWED_EXTENSIONS and not (allow_svg and ext == "svg"):
         raise UploadError(f"“{original}” can't be uploaded – allowed: images, PDF and email files.")
     data = file_storage.read()
     if not data:

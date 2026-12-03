@@ -1,4 +1,4 @@
-# PracticeFlow
+# Addfin Pace
 
 A workflow app for an accounting practice. Staff sign in with their **Google Workspace** accounts. It tracks
 the recurring monthly work (bookkeeping, payroll, VAT, provisional tax, AFS, CIPC) for every client,
@@ -29,6 +29,12 @@ or `| review` to a review stage. The last stage means the job is done. Only the 
 **Check the due-day rules against the current SARS calendar and adjust them under *Recurring tasks*.**
 
 ---
+
+## Branding
+
+The app is branded **Addfin Pace**, using the colours from the Addfin logo: a dark green-charcoal menu (`#1e2a22`) and the logo's green (`#357a38`) for buttons and links.
+Admins can change the name, upload a new logo (PNG/SVG) and pick the colours under **Manage → Branding**, with a live preview. No redeployment is needed.
+Status colours (green done, red overdue…) are deliberately not themed, so they stay readable.
 
 ## Importing your client data
 

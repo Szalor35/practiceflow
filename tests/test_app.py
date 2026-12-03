@@ -1110,3 +1110,30 @@ def test_client_import(app):
     # only admins can import
     m = app.test_client(); login(m, "thandi.mokoena@example.com")
     assert m.get("/import").status_code == 403
+
+
+def test_branding(app):
+    import io
+    from models import Setting, User
+    with app.app_context():
+        if not User.query.filter_by(email="admin@example.com").first():
+            db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
+    anon = app.test_client()
+    assert "Addfin Pace" in anon.get("/login").get_data(as_text=True)           # default name
+    assert anon.get("/brand/logo").status_code in (200, 302)                   # logo is public (sign-in page)
+    a = app.test_client(); login(a, "admin@example.com")
+    r = a.post("/branding", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "name": "Addfin Pace", "primary": "#0A3D62", "accent": "not-a-colour",
+        "logo": (io.BytesIO(PNG), "addfin-logo.png")})
+    assert r.status_code == 302
+    page = a.get("/").get_data(as_text=True)
+    assert "--nav-bg: #0a3d62" in page and "Addfin Pace" in page
+    with app.app_context():
+        assert db.session.get(Setting, "brand_accent") is None                 # invalid colour ignored
+    r = anon.get("/brand/logo")
+    assert r.status_code == 200 and r.data == PNG
+    t = app.test_client(); login(t, "aisha.patel@example.com")
+    assert t.get("/branding").status_code == 403
+    a.post("/branding", data={"csrf_token": "tok", "action": "reset"})
+    with app.app_context():
+        assert not Setting.query.filter(Setting.key.like("brand_%")).count()

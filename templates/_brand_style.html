@@ -1,0 +1,8 @@
+{# Brand colours (Manage -> Branding). Status and chart colours are not themed on purpose. #}
+<style>
+  :root { --nav-bg: {{ brand.primary }}; --accent: {{ brand.accent }}; --accent-soft: color-mix(in srgb, {{ brand.accent }} 12%, #ffffff); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --nav-bg: color-mix(in srgb, {{ brand.primary }} 55%, #000000); --accent: color-mix(in srgb, {{ brand.accent }} 62%, #ffffff); --accent-soft: color-mix(in srgb, {{ brand.accent }} 28%, #191919); }
+  }
+  :root[data-theme="dark"] { --nav-bg: color-mix(in srgb, {{ brand.primary }} 55%, #000000); --accent: color-mix(in srgb, {{ brand.accent }} 62%, #ffffff); --accent-soft: color-mix(in srgb, {{ brand.accent }} 28%, #191919); }
+</style>

@@ -1,7 +1,7 @@
 {% extends 'bare.html' %}
 {% block content %}
 <div class="login-card">
-  <div class="brand"><span class="logo" style="color:#fff">✓</span>{{ firm_name }}</div>
+  <div class="brand login-brand"><img class="brand-logo lg" src="{{ url_for('brand_logo') }}" alt=""><span>{{ firm_name }}</span></div>
   <p class="muted" style="margin:0 0 22px">Monthly workflow, compliance deadlines and team status in one place.</p>
   {% with msgs = get_flashed_messages(with_categories=true) %}{% if msgs %}<div class="flashes">{% for c, m in msgs %}<div class="flash {{ c }}">{{ m }}</div>{% endfor %}</div>{% endif %}{% endwith %}
   {% if configured %}

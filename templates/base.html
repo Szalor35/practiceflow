@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ firm_name }}{% endblock %} · {{ firm_name }}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231b64be'/><path d='M9 17l5 5 9-11' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  {% include '_brand_style.html' %}
+  <link rel="icon" href="{{ url_for('brand_logo') }}">
 </head>
 <body>
 {% macro icon(name) -%}
@@ -29,7 +30,7 @@
 <div class="mobile-bar"><button type="button" aria-label="Menu" onclick="document.querySelector('.nav').classList.toggle('open')">☰</button><strong>{{ firm_name }}</strong></div>
 <div class="shell">
   <nav class="nav" aria-label="Main">
-    <div class="brand"><span class="logo">✓</span>{{ firm_name }}</div>
+    <div class="brand"><img class="brand-logo" src="{{ url_for('brand_logo') }}" alt=""><span>{{ firm_name }}</span></div>
     {% if view_choices %}{% set cur = g.user.view_scope or ('all' if g.user.is_admin else 'mine') %}
     <form method="post" action="{{ url_for('set_view') }}" class="view-switch">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
@@ -64,6 +65,7 @@
     <a href="{{ url_for('divisions') }}" class="{{ 'active' if ep == 'divisions' }}">{{ icon('div') }} Workflow setup</a>
     <a href="{{ url_for('users') }}" class="{{ 'active' if ep == 'users' }}">{{ icon('users') }} Staff & access</a>
     <a href="{{ url_for('import_page') }}" class="{{ 'active' if ep.startswith('import') }}">{{ icon('gen') }} Import data</a>
+    <a href="{{ url_for('branding') }}" class="{{ 'active' if ep == 'branding' }}">{{ icon('div') }} Branding</a>
     {% endif %}
     <div class="spacer"></div>
     <div class="me">
