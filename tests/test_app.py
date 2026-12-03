@@ -907,7 +907,7 @@ def test_whiteboard_week_and_rows(app):
         mine = tr.get(url).get_data(as_text=True)
         assert "My whiteboard" in mine and "Board Co" in mine and "Annual leave" in mine
         assert "Aisha Patel" not in mine                               # no other trainee's block
-        assert 'name="hours__' not in mine and "Save " not in mine     # nothing to edit
+        assert 'class="wb-hrs"' not in mine and "Save my updates" in mine   # status/note only, no hours
     assert "My week" in tr.get("/").get_data(as_text=True)            # dashboard card
     assert tr.post("/whiteboard/save", data={"csrf_token": "tok", "trainee_id": uid}).status_code == 403
     assert tr.get("/whiteboard/month-ahead").status_code == 403 and tr.get("/whiteboard/settings").status_code == 403
@@ -941,3 +941,85 @@ def test_whiteboard_annual_turn(app):
         assert not on()
         stage_action(mgr, t, "send_back", notes=["Fix note 3"]); db.session.commit()
         assert on()                                       # review notes to clear -> back on the plan
+
+
+def test_trainee_updates_own_whiteboard_rows(app):
+    """Trainees can set status / reason / note on their own rows, but not planned hours or other people's rows."""
+    from datetime import date
+    from models import User, WhiteboardEntry, week_ending
+    from services import wb_trainee_week
+    with app.app_context():
+        u = User.query.filter_by(email="aisha.patel@example.com").first()
+        wk = week_ending(date.today())
+        block = wb_trainee_week(u, wk)
+        row = next(r for s in ("accounting", "payroll") for r in block["sections"][s] if r["task"] and not r["grey"])
+        tid = row["task"].id
+        e = WhiteboardEntry.query.filter_by(user_id=u.id, week_end=wk, task_id=tid).first()
+        if e is None:
+            e = WhiteboardEntry(user_id=u.id, week_end=wk, task_id=tid, section="accounting", kind="job")
+            db.session.add(e)
+        e.planned_hours = 3.0; db.session.commit()
+        other = Task.query.filter(Task.assignee_id != u.id, Task.status != "completed").first().id
+    c = app.test_client(); login(c, "aisha.patel@example.com")
+    c.post("/whiteboard/mine/save", data={"csrf_token": "tok", "week": wk.isoformat(),
+                                          f"hours__t{tid}": "99", f"status__t{tid}": "Carried forward",
+                                          f"reason__t{tid}": "Client info late / queries", f"note__t{tid}": "Waiting for statements",
+                                          f"status__t{other}": "Done", "hours__new-leave-other-0": "8",
+                                          "label__new-leave-other-0": "Annual leave"})
+    with app.app_context():
+        e = WhiteboardEntry.query.filter_by(user_id=u.id, week_end=wk, task_id=tid).one()
+        assert e.planned_hours == 3.0                                  # hours stay as the manager planned
+        assert (e.status, e.reason, e.note) == ("Carried forward", "Client info late / queries", "Waiting for statements")
+        assert not WhiteboardEntry.query.filter_by(task_id=other, week_end=wk, status="Done", user_id=u.id).count()
+        assert not WhiteboardEntry.query.filter_by(user_id=u.id, week_end=wk, kind="leave", planned_hours=8,
+                                                   label="Annual leave").filter(WhiteboardEntry.updated_by_id == u.id).count()
+
+
+def test_drag_between_stages(app):
+    """Dragging on a workflow board follows the same rules as the buttons, and every move is logged."""
+    from models import Client, ClientService, Service, User
+    from services import generate_tasks_for_period
+    with app.app_context():
+        comp = Service.query.filter_by(name="Compilation").one()
+        kab = User.query.filter_by(email="kabelo.molefe@example.com").first()
+        meg = User.query.filter_by(email="megan.smith@example.com").first()
+        c = Client(name="Drag Co", code="DRAG", year_end_month=2, deadline_day=25, active=True)
+        db.session.add(c); db.session.flush()
+        cs = ClientService(client_id=c.id, template_id=comp.templates[0].id, assignee_id=kab.id, reviewer_id=meg.id)
+        db.session.add(cs); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])
+        t = Task.query.filter_by(client_id=c.id).one()
+        tid, names = t.id, [s["name"] for s in t.stage_defs]
+    k = app.test_client(); login(k, "kabelo.molefe@example.com")
+    m = app.test_client(); login(m, "megan.smith@example.com")
+    move = lambda cl, target, **d: cl.post(f"/tasks/{tid}/move", data=dict(d, csrf_token="tok", target=target))
+    stage = lambda: (lambda t: (t.stage, t.status, t.returned))(db.session.get(Task, tid))
+    r = move(k, 2)                                                    # skip ahead from Not started
+    assert r.status_code == 400 and "can't be skipped" in r.json["error"]
+    assert move(k, 0).status_code == 200                              # start -> Engagement setup
+    r = move(k, 1)                                                    # checklist not ticked
+    assert r.status_code == 400 and "checklist" in r.json["error"]
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        for i in (items := t.checklist):
+            i["done"] = True
+        t.checklist = items; db.session.commit()
+    for target in (1, 2, 3):                                          # through to Manager review
+        assert move(k, target, comment="moved on the board").status_code == 200
+    with app.app_context():
+        assert stage()[0] == "Manager review"
+    assert move(k, 4).status_code == 400                              # the trainee can't approve their own work
+    r = move(m, 2)                                                    # reviewer drags back without notes
+    assert r.status_code == 400
+    assert move(m, 2, notes="Fix the fixed asset note").status_code == 200
+    with app.app_context():
+        assert stage() == ("Manager review", "in_progress", True)     # sent back with review notes
+        assert db.session.get(Task, tid).open_review_notes[0].text == "Fix the fixed asset note"
+    r = move(m, 0)                                                    # manager moves it back: needs a reason
+    assert r.status_code == 400 and "reason" in r.json["error"]
+    assert move(m, 0, comment="Start again - wrong year").status_code == 200
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        assert t.stage == "Engagement setup"
+        log = [u.comment for u in t.updates]
+        assert "Start again - wrong year" in log and "moved on the board" in log

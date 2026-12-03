@@ -978,8 +978,10 @@ def wb_reallocate(today: date):
     return out
 
 
-def wb_save(manager, trainee, week_end: date, form) -> int:
-    """Save one trainee's block from the whiteboard form. Returns the number of rows changed."""
+def wb_save(manager, trainee, week_end: date, form, trainee_mode: bool = False) -> int:
+    """Save one trainee's block from the whiteboard form. Returns the number of rows changed.
+    trainee_mode: the trainee updates status, reason and note on their own rows only - planned hours,
+    leave, review time and new rows stay with the managers."""
     from models import WB_LEAVE_TYPES, WB_REASONS, WB_STATUSES, WhiteboardEntry
 
     def num(v):
@@ -992,6 +994,8 @@ def wb_save(manager, trainee, week_end: date, form) -> int:
     by_task = {e.task_id: e for e in existing.values() if e.task_id}
     keys = {k.split("__", 1)[1] for k in form.keys() if "__" in k}
     for key in keys:
+        if trainee_mode and not ((key.startswith("t") or key.startswith("e")) and key[1:].isdigit()):
+            continue  # trainees can't add rows, leave, review or unbillable time
         hours = num(form.get(f"hours__{key}"))
         status = form.get(f"status__{key}", "")
         status = status if status in WB_STATUSES else ""
@@ -1001,6 +1005,14 @@ def wb_save(manager, trainee, week_end: date, form) -> int:
         label = (form.get(f"label__{key}") or "").strip()[:255]
         empty = hours is None and not status and not reason and not note
         e = None
+        if trainee_mode:
+            # keep what the manager planned; only status / reason / note come from the trainee
+            prev = by_task.get(int(key[1:])) if key.startswith("t") else existing.get(int(key[1:]))
+            if prev is not None and prev.kind not in ("job", "spare"):
+                continue
+            hours = prev.planned_hours if prev is not None else None
+            label = ""
+            empty = hours is None and not status and not reason and not note
         if key.startswith("t") and key[1:].isdigit():
             tid = int(key[1:])
             e = by_task.get(tid)
@@ -1008,6 +1020,8 @@ def wb_save(manager, trainee, week_end: date, form) -> int:
                 task = db.session.get(Task, tid)
                 if not task:
                     continue
+                if trainee_mode and task.assignee_id != trainee.id:
+                    continue  # only rows on their own block
                 e = WhiteboardEntry(user_id=trainee.id, week_end=week_end, task_id=tid, client_id=task.client_id,
                                     section=_section_of(task) or "other", kind="job")
                 db.session.add(e)
@@ -1015,7 +1029,7 @@ def wb_save(manager, trainee, week_end: date, form) -> int:
             e = existing.get(int(key[1:]))
             if e is None:
                 continue
-            if e.kind in ("spare", "leave") and empty and not label:
+            if e.kind in ("spare", "leave") and empty and not label and not trainee_mode:
                 db.session.delete(e)
                 changed += 1
                 continue
@@ -1045,3 +1059,36 @@ def wb_save(manager, trainee, week_end: date, form) -> int:
             e.updated_by_id = manager.id
             changed += 1
     return changed
+
+
+def move_to_stage(user, task, target: int, comment: str = "", notes: list[str] | None = None) -> str:
+    """Drag-and-drop on a workflow board: turn 'move this card to column `target`' into the right action,
+    with the same rules as the buttons (no skipping, checklists, reviewers approve, trainees can't sign off)."""
+    defs = task.stage_defs
+    cur = task.stage_index
+    if not defs or not -1 <= target < len(defs):
+        raise StageError("Unknown stage.")
+    if target == cur:
+        return "No change."
+    if target > cur:
+        nxt = task.next_stage_index(-1) if cur < 0 else task.next_stage_index()
+        if target != nxt:
+            name = defs[nxt]["name"] if nxt is not None else "the next stage"
+            raise StageError(f"Stages can't be skipped – move it to “{name}” first.")
+        if cur < 0:
+            return stage_action(user, task, "start", comment=comment)
+        if task.returned:
+            raise StageError("Clear the review notes and resubmit first.")
+        kind = defs[cur]["kind"]
+        return stage_action(user, task, "approve" if kind in ("review", "partner") else "complete", comment=comment)
+    # moving back
+    if target < 0:
+        raise StageError("A started job can't go back to Not started – move it back to the first stage instead.")
+    kind = defs[cur]["kind"] if cur >= 0 else ""
+    if kind in ("review", "partner") and not task.returned and can_review(user, task, kind):
+        if not notes:
+            raise StageError("Add review notes to send it back to the trainee.")
+        return stage_action(user, task, "send_back", comment=comment, notes=notes)
+    if not comment:
+        raise StageError("Give a reason for moving the job back.")
+    return stage_action(user, task, "move_back", comment=comment, target=target)

@@ -92,6 +92,7 @@ from services import (
     send_deadline_reminders,
     pending_reminders,
     stage_action,
+    move_to_stage,
     status_change_error,
     workload_summary,
     annual_templates,
@@ -807,6 +808,27 @@ def create_app(test_config: dict | None = None) -> Flask:
                                  "Cache-Control": "private, max-age=3600",
                                  "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
 
+    @app.route("/tasks/<int:task_id>/move", methods=["POST"])
+    @login_required
+    def task_move(task_id):
+        """Drag-and-drop between stage columns on a workflow board."""
+        t = get_task_or_404(task_id)
+        if not can_edit_task(g.user, t) and not g.user.is_manager:
+            abort(403)
+        f = request.form
+        target = int_or_none(f.get("target"))
+        try:
+            if target is None:
+                raise StageError("Unknown stage.")
+            msg = move_to_stage(g.user, t, target, comment=f.get("comment", "").strip(),
+                                notes=[n for n in f.get("notes", "").splitlines() if n.strip()])
+        except StageError as exc:
+            db.session.rollback()
+            return {"ok": False, "error": str(exc)}, 400
+        db.session.commit()
+        flash(f"{t.client.name if t.client else t.title}: {msg}", "success")
+        return {"ok": True, "message": msg}
+
     @app.route("/workflows/<int:division_id>")
     @login_required
     def workflow(division_id):
@@ -1494,6 +1516,16 @@ def create_app(test_config: dict | None = None) -> Flask:
     def wb_this_week():
         from models import week_ending
         return week_ending(today())
+
+    @app.route("/whiteboard/mine/save", methods=["POST"])
+    @login_required
+    def whiteboard_mine_save():
+        """A trainee updates status, reason and note on their own rows."""
+        week = wb_week_param()
+        n = wb_save(g.user, g.user, week, request.form, trainee_mode=True)
+        db.session.commit()
+        flash(f"{n} row(s) updated." if n else "Nothing changed.", "success")
+        return redirect(url_for("whiteboard_mine", week=week.isoformat()))
 
     @app.route("/whiteboard/save", methods=["POST"])
     @manager_required

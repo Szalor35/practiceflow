@@ -61,11 +61,13 @@
 
 <div class="kanban">
   {% for col in columns %}
-  <section class="kcol" aria-label="{{ col.name }}">
+  <section class="kcol" aria-label="{{ col.name }}" data-index="{{ col.index }}" data-kind="{{ col.kind }}" data-name="{{ col.name }}">
     <header><span class="kname">{% if col.kind == 'client' %}<span class="dot s-awaiting_client" title="Waiting on client"></span>{% elif col.kind in ('review', 'partner') %}<span class="dot s-review" title="Review"></span>{% elif loop.last %}<span class="dot s-completed" title="Done"></span>{% elif col.index < 0 %}<span class="dot s-not_started"></span>{% else %}<span class="dot s-in_progress"></span>{% endif %}{{ col.name }}</span><span class="kcount">{{ col.tasks|length }}</span></header>
     <div class="kcards">
     {% for t in col.tasks %}
-      <article class="kcard {{ 'is-overdue' if t.is_overdue(today) }}">
+      <article class="kcard {{ 'is-overdue' if t.is_overdue(today) }}" {% if can_edit_task(t) or g.user.is_manager %}draggable="true"{% endif %}
+               data-task="{{ t.id }}" data-index="{{ t.stage_index }}" data-kind="{{ t.current_stage.kind if t.current_stage else '' }}"
+               data-returned="{{ 1 if t.returned else 0 }}" data-name="{{ t.client.name if t.client else t.title }}">
         <a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
         <div class="cell-sub">{% if t.pay_date %}{{ t.title.split(' – ')[0] }} · pays {{ t.pay_date|d }}{% else %}{{ period_label(t.period) }}{% if t.client and t.client.deadline_day and t.template and t.template.use_client_deadline %} · {{ t.client.deadline_day }}th deadline{% endif %}{% endif %}</div>
         <div class="kbadges">
@@ -81,4 +83,50 @@
   {% endfor %}
 </div>
 {% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+// Drag a card to another stage. The server applies the same rules as the buttons and logs every move.
+(function () {
+  const csrf = '{{ csrf_token }}';
+  let card = null;
+  document.querySelectorAll('.kcard[draggable="true"]').forEach(c => {
+    c.addEventListener('dragstart', e => { card = c; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+    c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.querySelectorAll('.kcol').forEach(k => k.classList.remove('drop')); });
+  });
+  document.querySelectorAll('.kanban .kcol').forEach(col => {
+    col.addEventListener('dragover', e => { if (card) { e.preventDefault(); col.classList.add('drop'); } });
+    col.addEventListener('dragleave', () => col.classList.remove('drop'));
+    col.addEventListener('drop', async e => {
+      e.preventDefault(); col.classList.remove('drop');
+      if (!card) return;
+      const from = parseInt(card.dataset.index, 10), to = parseInt(col.dataset.index, 10);
+      if (from === to) return;
+      const body = new FormData();
+      body.append('csrf_token', csrf); body.append('target', to);
+      if (to < from) {
+        const inReview = ['review', 'partner'].includes(card.dataset.kind) && card.dataset.returned === '0';
+        if (inReview && confirm(`Send ${card.dataset.name} back to the trainee with review notes?\n(OK = send back with notes, Cancel = move it back as a manager instead)`)) {
+          const notes = prompt('Review notes for the trainee (separate several with  ;  )');
+          if (!notes) return;
+          body.append('notes', notes.split(';').map(x => x.trim()).filter(Boolean).join('\n'));
+          body.set('target', from - 1);
+        } else {
+          const why = prompt(`Reason for moving ${card.dataset.name} back to “${col.dataset.name}”:`);
+          if (!why) return;
+          body.append('comment', why);
+        }
+      } else {
+        const c = prompt(`Move ${card.dataset.name} to “${col.dataset.name}”. Comment (optional):`, '');
+        if (c === null) return;
+        if (c) body.append('comment', c);
+      }
+      const r = await fetch(`/tasks/${card.dataset.task}/move`, { method: 'POST', body });
+      if (r.ok) { location.reload(); return; }
+      const j = await r.json().catch(() => ({}));
+      alert(j.error || 'That move is not allowed.');
+    });
+  });
+})();
+</script>
 {% endblock %}

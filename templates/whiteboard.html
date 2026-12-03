@@ -4,7 +4,7 @@
 {% block content %}
 <div class="topbar">
   <div><h1>{{ 'My whiteboard' if readonly else 'Whiteboard' }} · week ending {{ week|d }}</h1>
-    <div class="muted">Mon {{ week_start|dshort }} – Fri {{ week|dshort }}. {% if readonly %}What your manager planned for you this week. Speak to your manager if something needs to change.{% else %}Type the hours planned this week; the suggestion is guidance only and isn't counted.{% endif %}</div></div>
+    <div class="muted">Mon {{ week_start|dshort }} – Fri {{ week|dshort }}. {% if readonly %}What your manager planned for you this week. Update the status, reason and note on your rows; speak to your manager to change planned hours.{% else %}Type the hours planned this week; the suggestion is guidance only and isn't counted.{% endif %}</div></div>
   <div class="actions">
     <a class="btn" href="{{ url_for('whiteboard_mine' if readonly else 'whiteboard', week=prev_week.isoformat(), trainee=None if readonly else only) }}">← Previous</a>
     <form method="get" action="{{ url_for('whiteboard_mine' if readonly else 'whiteboard') }}" style="display:flex;gap:6px">
@@ -43,7 +43,7 @@
 {% for b in blocks %}
 {% set u = b.trainee %}
 <section class="card flush wb-block" id="tr-{{ u.id }}">
-  <form method="post" action="{{ url_for('whiteboard_save') }}">
+  <form method="post" action="{{ url_for('whiteboard_mine_save') if readonly else url_for('whiteboard_save') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="week" value="{{ week.isoformat() }}">
     <input type="hidden" name="trainee_id" value="{{ u.id }}"><input type="hidden" name="only" value="{{ only or '' }}">
     <div class="wb-head">
@@ -73,7 +73,7 @@
           <td class="right num muted">{{ hrs(r.suggested) }}</td>
           <td class="right">{% if r.grey %}<span class="muted small">nothing to plan</span>{% elif readonly %}<b class="num">{{ hrs(r.planned) or '–' }}</b>{% else %}<input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ r.key }}" value="{{ r.planned if r.planned is not none else '' }}" placeholder="{{ '%.2f'|format(r.suggested) if r.suggested else '' }}" aria-label="Planned hours">{% endif %}</td>
           <td class="right num {{ 'neg' if r.remaining is not none and r.remaining < 0 }}">{{ hrs(r.remaining) }}</td>
-          {% if readonly %}<td>{{ r.status }}</td><td class="small">{{ r.reason }}</td><td class="small">{{ r.note }}</td>{% else %}
+          {% if readonly and (r.grey or r.kind not in ('job', 'spare')) %}<td>{{ r.status }}</td><td class="small">{{ r.reason }}</td><td class="small">{{ r.note }}</td>{% else %}
           <td><select name="status__{{ r.key }}" aria-label="Status"><option value=""></option>{% for s in statuses %}<option {{ 'selected' if r.status == s }}>{{ s }}</option>{% endfor %}</select></td>
           <td><select name="reason__{{ r.key }}" aria-label="Reason"><option value=""></option>{% for s in reasons %}<option {{ 'selected' if r.reason == s }}>{{ s }}</option>{% endfor %}</select></td>
           <td><input type="text" name="note__{{ r.key }}" value="{{ r.note }}" aria-label="Note"></td>{% endif %}
@@ -105,7 +105,9 @@
       </tbody>
       {% endfor %}
     </table></div>
-    {% if not readonly %}<div class="wb-foot"><button class="btn primary">Save {{ u.display_name.split(' ')[0] }}'s week</button>
+    {% if readonly %}<div class="wb-foot"><button class="btn primary">Save my updates</button>
+      <span class="help">Update the status, reason and note on your rows. Planned hours are set by your manager.</span></div>
+    {% else %}<div class="wb-foot"><button class="btn primary">Save {{ u.display_name.split(' ')[0] }}'s week</button>
       <span class="help">Planned hours count towards the total; empty means not planned. Grey rows are waiting on the client.</span></div>{% endif %}
   </form>
 </section>

@@ -416,3 +416,6 @@ dl.props dd { margin: 0; }
 .plan-quick select { min-height: 26px; padding: 2px 4px; font-size: 12px; max-width: 108px; }
 .plan-list.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 @media (max-width: 1000px) { .plan-layout { grid-template-columns: 1fr; } .plan-list { position: static; max-height: 420px; } }
+.kcard[draggable="true"] { cursor: grab; }
+.kcard.dragging { opacity: .5; }
+.kanban .kcol.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
