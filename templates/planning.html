@@ -39,11 +39,32 @@
 </article>
 {%- endmacro %}
 
+{% macro row(it) -%}
+{% set urgent = it.due_date and it.due_date <= soon %}
+<li class="plan-row {{ 'urgent' if urgent }}" draggable="true" data-key="{{ it.key }}" data-search="{{ (it.client.name ~ ' ' ~ it.template.name ~ ' ' ~ (it.assignee.display_name if it.assignee else ''))|lower }}">
+  <span class="grip" aria-hidden="true">⋮⋮</span>
+  <div class="grow">
+    <div class="plan-row-top">{% if it.task %}<a class="cell-title" href="{{ url_for('task_detail', task_id=it.task.id, back=request.full_path) }}">{{ it.client.name }}</a>{% else %}<span class="cell-title">{{ it.client.name }}</span>{% endif %}
+      <span class="tag">{{ it.template.name }}</span></div>
+    <div class="cell-sub">YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][it.client.year_end_month or 2] }} · {% if urgent %}<b class="neg">due {{ it.due_date|d }}</b>{% else %}due {{ it.due_date|d }}{% endif %}{% if not it.opened %} · opens {{ period_label(it.period) }}{% endif %}{% if (it.task.budget_hours if it.task else it.service.budget_hours) is not none %} · {{ '%g'|format(it.task.budget_hours if it.task else it.service.budget_hours) }} hrs{% endif %}{% if it.assignee %} · {{ it.assignee.display_name }}{% endif %}</div>
+  </div>
+  <form method="post" action="{{ url_for('planning_plan') }}" class="plan-quick">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="key" value="{{ it.key }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+    <select name="planned_month" aria-label="Plan into month" onchange="this.form.submit()"><option value="">Plan into…</option>{% for p in cols %}<option value="{{ p }}">{{ period_label(p) }}</option>{% endfor %}</select>
+  </form>
+</li>
+{%- endmacro %}
+
+<div class="plan-layout">
+  <aside class="card flush plan-list plan-col" data-month="">
+    <div class="plan-list-head">
+      <h2>Not yet planned <span class="kcount">{{ grouped['']|length }}</span></h2>
+      <input type="search" id="plan-search" placeholder="Search client, engagement, trainee…" aria-label="Search unplanned">
+      <div class="help">Drag a client into a month, or pick the month. Due within 60 days in red. Drop a card back here to un-plan it.</div>
+    </div>
+    <ul class="plan-rows">{% for it in grouped[''] %}{{ row(it) }}{% else %}<li class="kempty">Everything is planned 🎉</li>{% endfor %}</ul>
+  </aside>
 <div class="kanban plan-board">
-  <section class="kcol plan-col" data-month="">
-    <header><span class="kname"><span class="dot s-not_started"></span>Not planned</span><span class="kcount">{{ grouped[''] |length }}</span></header>
-    <div class="kcards">{% for it in grouped[''] %}{{ card(it) }}{% else %}<div class="kempty">Everything is planned 🎉</div>{% endfor %}</div>
-  </section>
   {% for p in cols %}
   <section class="kcol plan-col" data-month="{{ p }}">
     <header><span class="kname">{{ period_label(p) }}</span><span class="kcount">{{ grouped[p]|length }}</span></header>
@@ -52,13 +73,19 @@
   </section>
   {% endfor %}
 </div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>
 // Drag a card to another month; it is saved straight away.
 (function () {
   let dragged = null;
-  document.querySelectorAll('.plan-card').forEach(c => {
+  const search = document.getElementById('plan-search');
+  if (search) search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    document.querySelectorAll('.plan-row').forEach(r => { r.hidden = q && !r.dataset.search.includes(q); });
+  });
+  document.querySelectorAll('.plan-card, .plan-row').forEach(c => {
     c.addEventListener('dragstart', e => { dragged = c; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
     c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.querySelectorAll('.plan-col').forEach(x => x.classList.remove('drop')); });
   });

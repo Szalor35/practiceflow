@@ -647,23 +647,193 @@ def seed_demo(today):
 
 
 def seed_demo_whiteboard(today):
-    """Plan this week for the trainees: planned hours on their due work, a leave row, some statuses."""
-    from models import WhiteboardEntry, week_ending
-    from services import wb_trainee_week, wb_trainees
+    """Sample data for the planning features: trainee settings, annual planning, a few weeks of whiteboard,
+    stage comments with attachments, and a reminder log."""
     rnd = random.Random(7)
-    week = week_ending(today)
-    for u in wb_trainees():
-        block = wb_trainee_week(u, week)
-        for sec in ("accounting", "payroll", "annual"):
-            for r in block["sections"][sec]:
-                if r["grey"] or not r["task"]:
-                    continue
-                if r["suggested"] or rnd.random() < 0.5:
-                    hrs = r["suggested"] or round(rnd.choice([1, 2, 4, 6, 8]), 2)
+    _demo_trainee_settings()
+    _demo_annual_planning(today, rnd)
+    _demo_whiteboard_weeks(today, rnd)
+    _demo_comments_and_files(today, rnd)
+    _demo_reminder_log(today, rnd)
+
+
+def _demo_trainee_settings():
+    """Vary the whiteboard settings per trainee, like the firm's Trainees tab."""
+    presets = {
+        "aisha.patel@example.com": dict(wb_hours_week=43, wb_timing="due", wb_lead_15=1, wb_lead_other=0),
+        "pieter.van.wyk@example.com": dict(wb_hours_week=40, wb_timing="spread"),
+        "kabelo.molefe@example.com": dict(wb_hours_week=40, wb_review_hours=2.5, wb_lead_15=1, wb_lead_other=1),
+        "lerato.nkosi@example.com": dict(wb_hours_week=40, wb_timing="due", wb_lead_15=0),
+        "naledi.khumalo@example.com": dict(wb_hours_week=40, wb_unbillable_hours=2),
+    }
+    for email, vals in presets.items():
+        u = User.query.filter_by(email=email).first()
+        if u:
+            for k, v in vals.items():
+                setattr(u, k, v)
+    db.session.commit()
+
+
+def _demo_annual_planning(today, rnd):
+    """Plan open and upcoming annual engagements into the coming months; leave some unplanned."""
+    from services import planning_items, plan_engagement
+
+    manager = User.query.filter_by(email="megan.smith@example.com").first()
+    trainees = User.query.filter(User.email.in_(["kabelo.molefe@example.com", "aisha.patel@example.com",
+                                                 "naledi.khumalo@example.com"])).all()
+    manager.view_scope = "all"
+    items = planning_items(manager, today, months=4)
+    for i, it in enumerate(items):
+        if i % 2 == 1:
+            continue  # leave about half for the planner to drag into a month
+        y, m = add_months(today.year, today.month, min(i % 4, 2))
+        plan_engagement(manager, task_id=it.task.id if it.task else None,
+                        service_id=None if it.task else it.service.id, period=None if it.task else it.period,
+                        planned_month=f"{y:04d}-{m:02d}",
+                        assignee_id=(it.assignee.id if it.assignee and rnd.random() < 0.6 else rnd.choice(trainees).id),
+                        reviewer_id=manager.id)
+    db.session.commit()
+
+
+def _demo_whiteboard_weeks(today, rnd):
+    """Fill in the last two weeks (with statuses and reasons), this week, and part of next week."""
+    from models import WB_REASONS, WhiteboardEntry, week_ending
+    from services import wb_trainee_week, wb_trainees
+
+    this_week = week_ending(today)
+    for offset in (-2, -1, 0, 1):
+        week = this_week + timedelta(weeks=offset)
+        for u in wb_trainees():
+            block = wb_trainee_week(u, week)
+            for sec in ("accounting", "payroll", "annual"):
+                for r in block["sections"][sec]:
+                    if r["grey"] or not r["task"]:
+                        continue
+                    if offset == 1 and rnd.random() < 0.5:
+                        continue  # next week only part-planned
+                    if not (r["suggested"] or rnd.random() < 0.5):
+                        continue
+                    hrs = r["suggested"] or rnd.choice([1, 2, 3, 4, 6, 8])
+                    status = reason = note = ""
+                    if offset < 0:
+                        status = rnd.choice(["Done", "Done", "Done", "Carried forward", "Move to next week",
+                                             "Client not attended to"])
+                        if status != "Done":
+                            reason = rnd.choice(WB_REASONS)
+                            note = rnd.choice(["Waiting for bank statements", "Review notes took longer",
+                                               "Client only sent info on Thursday", "Urgent SARS query came in"])
+                    elif offset == 0:
+                        status = rnd.choice(["", "", "Done", "Carried forward"])
                     db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, task_id=r["task"].id,
                                                    client_id=r["task"].client_id, section=sec, kind="job",
-                                                   planned_hours=hrs, status=rnd.choice(["", "", "Done", "Carried forward"])))
-        if rnd.random() < 0.4:
-            db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, section="other", kind="leave",
-                                           label=rnd.choice(["Annual leave", "Study leave"]), planned_hours=8))
+                                                   planned_hours=round(hrs, 2), status=status, reason=reason, note=note))
+            if rnd.random() < 0.35:
+                db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, section="other", kind="leave",
+                                               label=rnd.choice(["Annual leave", "Study leave", "Sick leave"]),
+                                               planned_hours=rnd.choice([4, 8, 16])))
+            if offset <= 0 and rnd.random() < 0.4:
+                db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, section="payroll", kind="spare",
+                                               label="EMP201 submissions", planned_hours=1.5,
+                                               status="Done" if offset < 0 else ""))
+            db.session.commit()
+
+
+DEMO_EMAIL = """From: Payroll Contact <payroll@client.example.com>
+To: Payroll <payroll@practice.example.com>
+Subject: Payroll changes for this month
+Date: {date}
+
+Hi,
+
+Please note the following changes for this month's payroll:
+- J. Smith: 6 hours overtime at 1.5x
+- New employee T. Ndlovu starts on the 15th (contract attached separately)
+- M. Daniels: 2 days unpaid leave
+
+Thanks!
+"""
+
+
+def _demo_pdf(lines: list[str]) -> bytes:
+    """A small one-page PDF (no extra libraries needed)."""
+    text = "BT /F1 12 Tf 50 780 Td 16 TL " + " ".join(
+        "(" + ln.replace("\\", "").replace("(", "[").replace(")", "]") + ") '" for ln in lines) + " ET"
+    objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R >> >> >>",
+        f"<< /Length {len(text)} >>\nstream\n{text}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = "%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out.encode()))
+        out += f"{i} 0 obj\n{o}\nendobj\n"
+    xref = len(out.encode())
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    return out.encode()
+
+
+def _demo_comments_and_files(today, rnd):
+    """Stage comments from trainees, managers and partners, with sample attachments."""
+    import io
+    import os
+
+    from flask import current_app
+    from werkzeug.datastructures import FileStorage
+
+    from models import Attachment
+    from storage import save as storage_save
+
+    upload_dir = os.path.join(current_app.instance_path, "uploads")
+    jobs = (Task.query.filter(Task.status.in_(["in_progress", "awaiting_client", "review"]), Task.stage.isnot(None),
+                              Task.assignee_id.isnot(None)).order_by(Task.due_date.desc()).limit(40).all())
+    trainee_lines = ["Started on this, waiting for two bank statements.", "Recon done – one difference to follow up.",
+                     "Client confirmed the changes telephonically.", "Draft saved, sending for review today."]
+    manager_lines = ["Please check the loan account before you send it on.", "Looks good, just add the VAT recon.",
+                     "Remember the client's year-end journals from last year."]
+    for i, t in enumerate(jobs):
+        defs = t.stage_defs
+        idx = max(0, t.stage_index)
+        stage = defs[idx]["name"] if defs else None
+        when = datetime.utcnow() - timedelta(days=rnd.randint(1, 6), hours=rnd.randint(1, 8))
+        u = TaskUpdate(task_id=t.id, user_id=t.assignee_id, stage=stage, comment=rnd.choice(trainee_lines),
+                       created_at=when)
+        db.session.add(u)
+        if t.reviewer_id and i % 2 == 0:
+            db.session.add(TaskUpdate(task_id=t.id, user_id=t.reviewer_id, stage=stage,
+                                      comment=rnd.choice(manager_lines), created_at=when + timedelta(hours=3)))
+        db.session.flush()
+        # attachments on client stages: the client's email (payroll) or a bank statement (accounting)
+        client_stage = next((s["name"] for s in defs if s["kind"] == "client"), None)
+        if client_stage and i % 3 == 0:
+            if t.division and t.division.name == "Payroll":
+                name, data = "Payroll changes from client.eml", DEMO_EMAIL.format(date=when.strftime("%a, %d %b %Y")).encode()
+            else:
+                name, data = "Bank statement.pdf", _demo_pdf([
+                    f"{t.client.name if t.client else 'Client'} - Bank statement (sample)",
+                    f"Period: {t.period}", "", "Opening balance      R 125 430.12",
+                    "Deposits             R  84 210.00", "Payments             R  97 655.40",
+                    "Closing balance      R 111 984.72"])
+            cu = TaskUpdate(task_id=t.id, user_id=t.assignee_id, stage=client_stage, created_at=when,
+                            comment="Info from the client attached.")
+            db.session.add(cu); db.session.flush()
+            stored, size, ctype = storage_save(FileStorage(io.BytesIO(data), filename=name), upload_dir)
+            db.session.add(Attachment(task_id=t.id, update_id=cu.id, filename=name, stored_name=stored, size=size,
+                                      content_type=ctype, uploaded_by_id=t.assignee_id, created_at=when))
+    db.session.commit()
+
+
+def _demo_reminder_log(today, rnd):
+    """A few reminders as if the daily job had run (logged only - no email is configured in the demo)."""
+    from models import ReminderLog
+
+    jobs = Task.query.filter(Task.assignee_id.isnot(None), Task.due_date >= today - timedelta(days=10),
+                             Task.due_date <= today + timedelta(days=2)).limit(12).all()
+    for t in jobs:
+        db.session.add(ReminderLog(user_id=t.assignee_id, task_id=t.id, due_date=t.due_date, delivered=False,
+                                   error="Email not configured (MAIL_SERVER not set) – logged only",
+                                   sent_at=datetime.combine(t.due_date - timedelta(days=2), datetime.min.time())))
     db.session.commit()
