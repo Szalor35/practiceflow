@@ -1161,3 +1161,28 @@ def test_canonical_host_redirect(app, monkeypatch):
     r = c.get("/login", base_url="https://addflo-test-123.africa-south1.run.app")
     assert r.status_code == 200                                  # the official address is served normally
     assert c.post("/cron/reminders", base_url="https://addflo-test-xyz-bq.a.run.app").status_code == 403  # cron not redirected
+
+
+def test_logo_upload_checks_and_fallback(app, monkeypatch):
+    import io
+    from models import Setting, User
+    with app.app_context():
+        if not User.query.filter_by(email="admin@example.com").first():
+            db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
+    a = app.test_client(); login(a, "admin@example.com")
+    # a file named .png that isn't an image is refused
+    r = a.post("/branding", content_type="multipart/form-data", follow_redirects=True, data={
+        "csrf_token": "tok", "name": "AddFlo", "logo": (io.BytesIO(b"%PDF-1.4 not an image"), "logo.png")})
+    assert "a PNG, JPG, WEBP or SVG image, so it can" in r.get_data(as_text=True)
+    # an SVG with an embedded picture is accepted and served as SVG, allowing data: images inside
+    svg = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,AAAA"/></svg>'
+    a.post("/branding", content_type="multipart/form-data", data={"csrf_token": "tok", "name": "AddFlo",
+                                                                  "logo": (io.BytesIO(svg), "Addfin logo.svg")})
+    r = app.test_client().get("/brand/logo")
+    assert r.status_code == 200 and r.mimetype == "image/svg+xml" and "img-src data:" in r.headers["Content-Security-Policy"]
+    # if storage can't deliver the file, fall back to the built-in logo instead of a broken image
+    import app as app_module
+    monkeypatch.setattr(app_module, "storage_load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bucket down")))
+    r = app.test_client().get("/brand/logo")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/static/brand/logo.svg")
+    a.post("/branding", data={"csrf_token": "tok", "action": "reset"})

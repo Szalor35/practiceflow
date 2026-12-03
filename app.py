@@ -1677,19 +1677,43 @@ def create_app(test_config: dict | None = None) -> Flask:
     # ------------------------------------------------------------------ branding
     HEX = __import__("re").compile(r"^#[0-9a-fA-F]{6}$")
 
+    LOGO_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
+                  "svg": "image/svg+xml"}
+
+    def sniff_logo(data: bytes) -> str | None:
+        """What kind of image the bytes really are (by content, not by file name)."""
+        head = data[:512].lstrip()
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return "png"
+        if data[:3] == b"\xff\xd8\xff":
+            return "jpg"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "webp"
+        if b"<svg" in data[:4096].lower() and (head.startswith(b"<") or head.startswith(b"\xef\xbb\xbf<")):
+            return "svg"
+        return None
+
     @app.route("/brand/logo")
     def brand_logo():
-        """The firm's logo (public - it's shown on the sign-in page)."""
+        """The firm's logo (public - it's shown on the sign-in page). Falls back to the built-in logo."""
         b = brand()
+        fallback = redirect(url_for("static", filename="brand/logo.svg"))
         if not b.get("logo"):
-            return redirect(url_for("static", filename="brand/logo.svg"))
-        data = storage_load(b["logo"], os.path.join(app.instance_path, "uploads"))
-        if data is None:
-            abort(404)
-        import mimetypes
-        return Response(data, mimetype=mimetypes.guess_type(b["logo"])[0] or "image/png",
-                        headers={"Cache-Control": "public, max-age=300",
-                                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+            return fallback
+        try:
+            data = storage_load(b["logo"], os.path.join(app.instance_path, "uploads"))
+        except Exception as exc:  # noqa: BLE001 - never show a broken logo
+            app.logger.warning("Logo could not be read from storage (%s): %s", b["logo"], exc)
+            return fallback
+        kind = sniff_logo(data or b"")
+        if not kind:
+            app.logger.warning("Uploaded logo %s is missing or not a PNG/JPG/WEBP/SVG image", b["logo"])
+            return fallback
+        return Response(data, mimetype=LOGO_TYPES[kind],
+                        headers={"Cache-Control": "no-cache",
+                                 # SVG logos often embed their picture as data: - allow that, nothing else
+                                 "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:",
+                                 "X-Content-Type-Options": "nosniff"})
 
     def set_setting(key, value):
         s = db.session.get(Setting, key)
@@ -1720,10 +1744,23 @@ def create_app(test_config: dict | None = None) -> Flask:
                     set_setting(f"brand_{k}", v.lower())
             fs = request.files.get("logo")
             if fs and fs.filename:
-                if storage_ext(fs.filename) not in ("png", "jpg", "jpeg", "svg", "webp"):
-                    flash("The logo must be a PNG, JPG, SVG or WEBP image.", "error")
+                data = fs.read()
+                kind = sniff_logo(data)
+                if not kind:
+                    flash("That file isn't a PNG, JPG, WEBP or SVG image, so it can't be used as the logo. "
+                          "Tip: export the logo as PNG (transparent background) and upload that.", "error")
                     return redirect(url_for("branding"))
-                stored, _size, _ct = storage_save(fs, os.path.join(app.instance_path, "uploads"), allow_svg=True)
+                if len(data) > 2 * 1024 * 1024:
+                    flash("The logo is larger than 2 MB – please use a smaller version.", "error")
+                    return redirect(url_for("branding"))
+                from werkzeug.datastructures import FileStorage
+                clean = FileStorage(io.BytesIO(data), filename=f"logo.{kind}")
+                try:
+                    stored, _size, _ct = storage_save(clean, os.path.join(app.instance_path, "uploads"), allow_svg=True)
+                except Exception as exc:  # noqa: BLE001
+                    app.logger.warning("Logo upload failed: %s", exc)
+                    flash("The logo couldn't be saved to the file storage – see the server log.", "error")
+                    return redirect(url_for("branding"))
                 set_setting("brand_logo", stored)
             db.session.commit()
             flash("Branding saved.", "success")
