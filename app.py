@@ -364,6 +364,19 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     # ------------------------------------------------------------------ request hooks
     @app.before_request
+    def canonical_host():
+        """Cloud Run answers on two addresses; Google sign-in only accepts the registered one.
+        Send visitors on any other address to APP_URL (the official address) so sign-in always matches."""
+        app_url = os.environ.get("APP_URL", "").rstrip("/")
+        if not app_url or request.path.startswith("/cron/") or request.method != "GET":
+            return None
+        want = urlparse(app_url).netloc
+        if want and request.host != want:
+            qs = ("?" + request.query_string.decode()) if request.query_string else ""
+            return redirect(app_url + request.path + qs, code=301)
+        return None
+
+    @app.before_request
     def load_user_and_csrf():
         g.user = None
         uid = session.get("uid")

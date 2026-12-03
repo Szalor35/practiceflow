@@ -1151,3 +1151,13 @@ def test_oauth_error_messages(app):
         with mock.patch("authlib.integrations.flask_client.apps.FlaskOAuth2App.authorize_access_token", side_effect=exc):
             r = c.get("/auth/callback", follow_redirects=True)
         assert expect in r.get_data(as_text=True)
+
+
+def test_canonical_host_redirect(app, monkeypatch):
+    monkeypatch.setenv("APP_URL", "https://addflo-test-123.africa-south1.run.app")
+    c = app.test_client()
+    r = c.get("/login?next=/tasks", base_url="https://addflo-test-xyz-bq.a.run.app")
+    assert r.status_code == 301 and r.headers["Location"] == "https://addflo-test-123.africa-south1.run.app/login?next=/tasks"
+    r = c.get("/login", base_url="https://addflo-test-123.africa-south1.run.app")
+    assert r.status_code == 200                                  # the official address is served normally
+    assert c.post("/cron/reminders", base_url="https://addflo-test-xyz-bq.a.run.app").status_code == 403  # cron not redirected
