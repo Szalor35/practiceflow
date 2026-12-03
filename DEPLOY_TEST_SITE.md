@@ -1,4 +1,4 @@
-# Setting up the Addfin Pace test website
+# Setting up the AddFlo test website
 
 This takes about **30 minutes**, mostly waiting. You need a **Google Workspace admin** for step 2.
 Nothing secret is typed into chat: the script asks for the secret values itself and stores them in your own Google Cloud project.
@@ -11,20 +11,20 @@ The website itself is close to free at test volumes. You can delete it all after
 ## Step 1 – Google Cloud project with billing (5 min)
 
 1. Go to <https://console.cloud.google.com>, signed in with your **work** Google account.
-2. Top bar → project picker → **New project**. Name it, for example, `addfin-pace`. Under *Location* choose your organisation (addfin.co.za). Click **Create**.
+2. Top bar → project picker → **New project**. Name it, for example, `addflo`. Under *Location* choose your organisation (addfin.co.za). Click **Create**.
 3. Go to **Billing** (☰ menu → Billing) and link a billing account to the project (add a card if there isn't one).
-4. Note the **Project ID** shown on the dashboard, for example `addfin-pace-123456`.
+4. Note the **Project ID** shown on the dashboard, for example `addflo-123456`.
 
 ## Step 2 – Google sign-in credentials (5 min, Workspace admin)
 
 In the same project:
 
 1. ☰ → **APIs & Services → OAuth consent screen** (it may be called **Google Auth Platform → Branding / Audience**).
-   - App name: **Addfin Pace** · User support email: your email.
+   - App name: **AddFlo** · User support email: your email.
    - Audience / User type: **Internal**. This means only people with an addfin.co.za Google account can sign in.
    - Save.
 2. ☰ → **APIs & Services → Credentials → + Create credentials → OAuth client ID**.
-   - Application type: **Web application** · Name: `Addfin Pace test`.
+   - Application type: **Web application** · Name: `AddFlo test`.
    - Leave *Authorised redirect URIs* empty for now. You add it in step 4.
    - **Create**, then copy the **Client ID** and the **Client secret** somewhere safe for the next step.
 
@@ -44,7 +44,7 @@ In the same project:
    It asks for:
    - **Project ID:** from step 1.
    - **Region:** press Enter for `africa-south1` (Johannesburg).
-   - **Website name:** press Enter for `addfin-pace-test`.
+   - **Website name:** press Enter for `addflo-test`.
    - **Allowed domain(s):** `addfin.co.za`
    - **Admin email(s):** your own work email, plus anyone else who should be Admin.
    - **OAuth client ID:** from step 2.
@@ -57,7 +57,7 @@ In the same project:
 Back in **APIs & Services → Credentials → your OAuth client**, add the redirect URI the script printed to *Authorised redirect URIs*, for example:
 
 ```
-https://addfin-pace-test-xxxxxxxxxx.africa-south1.run.app/auth/callback
+https://addflo-test-xxxxxxxxxx.africa-south1.run.app/auth/callback
 ```
 
 Click **Save**. It can take a few minutes to take effect.
@@ -89,4 +89,4 @@ Press Enter through the questions. Existing resources are re-used, and only the 
 
 ## Removing the test site
 
-In Cloud Console, delete the Cloud Run service `addfin-pace-test`, the Cloud SQL instance `addfin-pace-test-db`, the bucket `…-addfin-pace-test-uploads` and the Scheduler job. Or simply delete the whole project.
+In Cloud Console, delete the Cloud Run service `addflo-test`, the Cloud SQL instance `addflo-test-db`, the bucket `…-addflo-test-uploads` and the Scheduler job. Or simply delete the whole project.

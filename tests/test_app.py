@@ -1120,15 +1120,15 @@ def test_branding(app):
         if not User.query.filter_by(email="admin@example.com").first():
             db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
     anon = app.test_client()
-    assert "Addfin Pace" in anon.get("/login").get_data(as_text=True)           # default name
+    assert "AddFlo" in anon.get("/login").get_data(as_text=True)           # default name
     assert anon.get("/brand/logo").status_code in (200, 302)                   # logo is public (sign-in page)
     a = app.test_client(); login(a, "admin@example.com")
     r = a.post("/branding", content_type="multipart/form-data", data={
-        "csrf_token": "tok", "name": "Addfin Pace", "primary": "#0A3D62", "accent": "not-a-colour",
+        "csrf_token": "tok", "name": "AddFlo", "primary": "#0A3D62", "accent": "not-a-colour",
         "logo": (io.BytesIO(PNG), "addfin-logo.png")})
     assert r.status_code == 302
     page = a.get("/").get_data(as_text=True)
-    assert "--nav-bg: #0a3d62" in page and "Addfin Pace" in page
+    assert "--nav-bg: #0a3d62" in page and "AddFlo" in page
     with app.app_context():
         assert db.session.get(Setting, "brand_accent") is None                 # invalid colour ignored
     r = anon.get("/brand/logo")

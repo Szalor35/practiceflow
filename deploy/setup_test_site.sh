@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Addfin Pace - create (or update) the TEST website on Google Cloud Run.
+# AddFlo - create (or update) the TEST website on Google Cloud Run.
 #
 # Run this in Google Cloud Shell (https://shell.cloud.google.com), from the cloned repository:
 #   bash deploy/setup_test_site.sh
@@ -26,7 +26,7 @@ secret_put() {  # secret_put NAME VALUE  - create the secret or add a new versio
 say "Settings"
 ask PROJECT_ID   "Google Cloud project ID" "$(gcloud config get-value project 2>/dev/null || true)"
 ask REGION       "Region (africa-south1 = Johannesburg)" "africa-south1"
-ask SERVICE      "Website name" "addfin-pace-test"
+ask SERVICE      "Website name" "addflo-test"
 ask DOMAINS      "Google Workspace domain(s) allowed to sign in (comma separated, e.g. yourfirm.co.za)" ""
 ask ADMINS       "Admin email(s) - become Admin on first sign-in (comma separated)" ""
 ask CLIENT_ID    "Google OAuth client ID (ends in .apps.googleusercontent.com)" ""
@@ -47,7 +47,7 @@ gcloud services enable run.googleapis.com sqladmin.googleapis.com secretmanager.
 
 say "Service account for the website"
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || \
-  gcloud iam service-accounts create "${SERVICE}-run" --display-name="Addfin Pace (${SERVICE})" >/dev/null
+  gcloud iam service-accounts create "${SERVICE}-run" --display-name="AddFlo (${SERVICE})" >/dev/null
 gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role=roles/cloudsql.client \
   --condition=None >/dev/null
 # lets 'gcloud run deploy --source' build the image in new projects

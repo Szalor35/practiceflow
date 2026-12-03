@@ -760,9 +760,9 @@ class Setting(db.Model):
     value = db.Column(db.Text, default="")
 
 
-# Default branding (Addfin Pace). Colours can be changed under Manage -> Branding.
+# Default branding (AddFlo). Colours can be changed under Manage -> Branding.
 # Colours taken from the Addfin logo: dark green-charcoal menu, the logo's mid green for buttons and links.
-BRAND_DEFAULTS = {"name": "Addfin Pace", "primary": "#1e2a22", "accent": "#357a38", "logo": ""}
+BRAND_DEFAULTS = {"name": "AddFlo", "primary": "#1e2a22", "accent": "#357a38", "logo": ""}
 
 
 def get_brand() -> dict:
