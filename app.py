@@ -121,6 +121,8 @@ def _ensure_services():
         backfill_subscriptions()
     from seed import upgrade_payroll
     upgrade_payroll()
+    from seed import retire_generic_afs
+    retire_generic_afs()
 
 
 def _migrate_task_unique_key():

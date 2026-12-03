@@ -42,7 +42,8 @@ On each client's page, under **Services**, tick what the firm does for that clie
 | VAT submissions only | VAT201 job in the client's VAT months only, due the last business day of the following month |
 | Payroll | Payroll run, EMP201, EMP501 interim and annual |
 | EMP submissions only | EMP201 job every month (due the 7th) plus the EMP501 reconciliations |
-| Annual Financials | AFS pipeline |
+| Audit · Compilation · Independent review · Body corporate | The annual AFS engagements, one per client |
+| Attorneys trust | Trust account audit (Legal Practice Council). Can be added next to one of the AFS engagements. |
 | Tax | Income tax return (ITR14/ITR12) and provisional tax (IRP6) |
 | Secretarial | CIPC annual return |
 
@@ -67,6 +68,21 @@ Stages go in order and none can be skipped. Each stage has its own comments, and
 
 **Who sees what:** trainees see only their own jobs on the workflow boards. Managers, partners and admins see everything, plus an *Outstanding by trainee* summary.
 You edit stages and checklists under *Recurring tasks*.
+
+## Annual engagements (Annual Financials)
+
+There are five engagements, each built from the firm's own template: **Audit, Compilation, Independent review, Body corporate and Attorneys trust**.
+They all follow the same flow:
+
+1. The **trainee** works through the preparation stages (engagement set-up, client information, fieldwork / working papers, draft AFS).
+   Each stage has a checklist that must be ticked before moving on. Items marked *(if applicable)* or *optional* don't block the stage.
+2. **Manager review**: the manager approves, or sends the job back with review notes. The trainee clears the notes and resubmits, and this repeats until the manager is happy.
+3. **Partner review**: the final review by the client's partner, with the same approve / send-back loop.
+4. **Client approval**: finalisation pack sent, approval received, signed AFS received and saved.
+5. **Finalisation**: Draftworx backup, TB and journal exports, ProfTax, Sage journals, invoice, Google Form.
+
+Jobs open the month after the client's year-end and are due 6 months after year-end. A client has one AFS engagement.
+*Attorneys trust* can be added next to it and is due on the last day of the 6th month.
 
 ## The Payroll workflow
 

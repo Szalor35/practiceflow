@@ -101,7 +101,7 @@ def test_board_hides_year_end_work(app):
         board_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=True)}
         hidden_names = {t.name for t in TaskTemplate.query.filter_by(show_on_board=False)}
     assert {"Monthly accounting", "Salaries pay run", "Wages pay run", "EMP201 submission & payment"} <= board_names
-    assert {"Annual financial statements", "CIPC annual return", "Income tax return (ITR14 / ITR12)",
+    assert {"Audit", "Compilation", "CIPC annual return", "Income tax return (ITR14 / ITR12)",
             "Provisional tax (IRP6)", "EMP501 interim reconciliation"} <= hidden_names
     c = app.test_client(); login(c, "thandi.mokoena@example.com")
     from services import generate_tasks_for_period
@@ -414,7 +414,8 @@ def test_services_and_standalone_vat_emp(app):
     with app.app_context():
         names = {s.name for s in Service.query}
         assert {"Accounting", "VAT submissions only", "Payroll", "EMP submissions only",
-                "Annual Financials", "Tax", "Secretarial"} <= names
+                "Audit", "Compilation", "Independent review", "Body corporate", "Attorneys trust",
+                "Tax", "Secretarial"} <= names
         vat_only = Service.query.filter_by(name="VAT submissions only").one()
         emp_only = Service.query.filter_by(name="EMP submissions only").one()
         acc = Service.query.filter_by(name="Accounting").one()
@@ -682,7 +683,7 @@ def test_audit_engagement(app):
     from services import generate_tasks_for_period
     with app.app_context():
         audit = Service.query.filter_by(name="Audit").one()
-        afs = Service.query.filter_by(name="Annual Financials").one()
+        afs = Service.query.filter_by(name="Compilation").one()
         assert audit.exclusive_group == afs.exclusive_group == "afs"
         tpl = audit.templates[0]
         names = [s["name"] for s in tpl.stage_defs]
@@ -697,7 +698,7 @@ def test_audit_engagement(app):
         riaan = User.query.filter_by(email="riaan.venter@example.com").first().id
         cl = Client(name="Audit Co", code="AUDCO", year_end_month=2, deadline_day=25, partner_id=riaan, active=True)
         db.session.add(cl); db.session.commit()
-        cid, sid, aid, fid, tid_tpl = cl.id, audit.id, afs.id, afs.templates[0].id, tpl.id
+        cid, sid, aid, tid_tpl = cl.id, audit.id, afs.id, tpl.id
     m = app.test_client(); login(m, "megan.smith@example.com")
     # can't have Audit and the general AFS engagement on one client
     m.post(f"/clients/{cid}/services", data={"csrf_token": "tok", f"service_{sid}": "on", f"service_{aid}": "on"})
@@ -785,3 +786,27 @@ def test_independent_review_engagement():
                                        "Partner review", "Client approval", "Finalisation", "Complete"]
     assert len(by["Engagement setup"]["items"]) == 4 and len(by["Finalisation"]["items"]) == 7
     assert not any("ProfTax" in i["item"] for i in by["Finalisation"]["items"])
+
+
+def test_attorneys_trust_alongside_afs(app):
+    from seed import ATTORNEYS_TRUST_STAGES
+    from models import parse_stages, Client, ClientService, Service
+    from services import generate_tasks_for_period
+    st = parse_stages(ATTORNEYS_TRUST_STAGES)
+    items = [i["item"] for s in st for i in s["items"]]
+    assert items == ["Info received", "Engagement letter on file", "Working papers completed", "Attorneys report signed",
+                     "Attorneys report appendix", "Audit report finalised", "Documents submitted", "Invoice client"]
+    assert [s["kind"] for s in st if s["kind"] in ("review", "partner")] == ["review", "partner"]
+    with app.app_context():
+        trust, comp = Service.query.filter_by(name="Attorneys trust").one(), Service.query.filter_by(name="Compilation").one()
+        cl = Client(name="Law Firm Inc", code="LAWINC", year_end_month=2, deadline_day=25, active=True)
+        db.session.add(cl); db.session.commit()
+        cid, tid_, cid_ = cl.id, trust.id, comp.id
+    m = app.test_client(); login(m, "megan.smith@example.com")
+    m.post(f"/clients/{cid}/services", data={"csrf_token": "tok", f"service_{tid_}": "on", f"service_{cid_}": "on"})
+    with app.app_context():
+        cl = db.session.get(Client, cid)
+        assert {s.name for s in cl.active_services} == {"Attorneys trust", "Compilation"}   # both allowed
+        generate_tasks_for_period("2027-03", service_ids=[s.id for s in cl.services if s.active])
+        t = Task.query.filter_by(client_id=cid, title="Attorneys trust").one()
+        assert t.due_date.isoformat() == "2027-08-31"

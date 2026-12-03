@@ -194,6 +194,23 @@ INDEPENDENT_REVIEW_STAGES = (
     "  - Google Form\n"
     "Complete")
 
+ATTORNEYS_TRUST_STAGES = (
+    "Information received | client\n"
+    "  - Info received\n"
+    "Engagement & working papers\n"
+    "  - Engagement letter on file\n"
+    "  - Working papers completed\n"
+    "Manager review | review\n"
+    "Partner review | partner\n"
+    "Attorney's report | client\n"
+    "  - Attorneys report signed\n"
+    "  - Attorneys report appendix\n"
+    "Audit report & submission\n"
+    "  - Audit report finalised\n"
+    "  - Documents submitted\n"
+    "  - Invoice client\n"
+    "Complete")
+
 # name, description, board type
 DIVISIONS = [
     ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "pipeline"),
@@ -275,10 +292,8 @@ TEMPLATES = [
     ("Compilation", "Annual Financials", "ye_offset", "1", 28, 5, True, "", COMPILATION_STAGES),
     ("Body corporate", "Annual Financials", "ye_offset", "1", 28, 5, True, "", BODY_CORPORATE_STAGES),
     ("Independent review", "Annual Financials", "ye_offset", "1", 28, 5, True, "", INDEPENDENT_REVIEW_STAGES),
-    # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
-    ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
-     "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
-     "Partner review | partner\nSent to client for approval | client\nSigned & issued"),
+    # Legal Practice Council: trust audit due within 6 months of year-end (last day of the 6th month)
+    ("Attorneys trust", "Annual Financials", "ye_offset", "1", 31, 5, True, "", ATTORNEYS_TRUST_STAGES),
     # ---- Taxation (pipeline)
     ("Provisional tax (IRP6)", "Taxation", "ye_offset", "5,11", 31, 1, True, "",
      "Info / estimate requested | client\nEstimate prepared\nReviewed | review\nClient approved | client\n"
@@ -304,11 +319,12 @@ SERVICES = [
       "EMP501 annual reconciliation"]),
     ("EMP submissions only", "Client runs their own payroll – we submit EMP201 monthly and the EMP501 reconciliations",
      "payroll", ["EMP201 submission (EMP only)", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
-    ("Annual Financials", "Annual financial statements", "afs", ["Annual financial statements"]),
     ("Audit", "Annual audit of the financial statements", "afs", ["Audit"]),
     ("Compilation", "Compilation of the annual financial statements", "afs", ["Compilation"]),
     ("Body corporate", "Annual financial statements for a body corporate / HOA / NPC", "afs", ["Body corporate"]),
     ("Independent review", "Independent review of the annual financial statements", "afs", ["Independent review"]),
+    # not exclusive: an attorney's practice usually also needs its own AFS engagement
+    ("Attorneys trust", "Audit of an attorney's trust account (Legal Practice Council)", "", ["Attorneys trust"]),
     ("Tax", "Income tax returns and provisional tax", "", ["Income tax return (ITR14 / ITR12)", "Provisional tax (IRP6)"]),
     ("Secretarial", "CIPC annual returns and beneficial ownership", "", ["CIPC annual return"]),
 ]
@@ -348,6 +364,22 @@ def backfill_subscriptions():
                 db.session.add(ClientSubscription(client_id=client.id, service_id=sv.id, active=True))
             if sv.exclusive_group:
                 taken_groups.add(sv.exclusive_group)
+    db.session.commit()
+
+
+def retire_generic_afs():
+    """The placeholder 'Annual financial statements' job is replaced by the five engagements.
+    Retire it wherever no client uses it any more (clients still on it keep it until moved)."""
+    tpl = TaskTemplate.query.filter_by(name="Annual financial statements", active=True).first()
+    if not tpl:
+        return
+    in_use = ClientService.query.filter_by(template_id=tpl.id, active=True).count()
+    if in_use:
+        return
+    tpl.active = False
+    sv = Service.query.filter_by(name="Annual Financials").first()
+    if sv and not ClientSubscription.query.filter_by(service_id=sv.id, active=True).count():
+        sv.active = False
     db.session.commit()
 
 
@@ -485,6 +517,8 @@ def seed_demo(today):
             elif i in (6, 13):
                 c.wages_frequency, c.wages_weekday, c.wages_anchor = "biweekly", 4, date(2026, 1, 9)
         wanted = [books, payroll, ["Audit", "Compilation", "Independent review", "Compilation", "Body corporate"][i % 5], "Tax", "Secretarial"]
+        if i == 8:  # a law firm: its own AFS plus the trust account audit
+            wanted.append("Attorneys trust")
         added = set()
         acc_trainee = rnd.choice(by_div["Accounting"]["staff"])
         acc_manager = by_div["Accounting"]["manager"]
