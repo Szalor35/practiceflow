@@ -51,6 +51,8 @@
     <div class="section">Planning</div>
     <a href="{{ url_for('planning') }}" class="{{ 'active' if ep == 'planning' }}">{{ icon('cal') }} Annual planning</a>
     <a href="{{ url_for('whiteboard') }}" class="{{ 'active' if ep == 'whiteboard' }}">{{ icon('board') }} Whiteboard</a>
+    <a href="{{ url_for('whiteboard_month_ahead') }}" class="{{ 'active' if ep == 'whiteboard_month_ahead' }}">{{ icon('cal') }} Month ahead</a>
+    <a href="{{ url_for('whiteboard_settings') }}" class="{{ 'active' if ep == 'whiteboard_settings' }}">{{ icon('users') }} Trainee settings</a>
     {% endif %}
     {% if g.user.is_manager %}
     <div class="section">Manage</div>

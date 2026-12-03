@@ -111,6 +111,27 @@ Only people who can see the job can open its files.
 **Storage:** locally, files are saved in `instance/uploads`. On **Cloud Run** the disk is wiped on every deploy, so create a private
 Cloud Storage bucket, give the Cloud Run service account *Storage Object Admin* on it, and set `UPLOAD_BUCKET=<bucket name>`.
 
+## Planning (managers and partners)
+
+**Annual planning** has one card per client engagement, including engagements that open in the coming months.
+Drag a card into the month it will be done, then allocate the trainee and manager. Planning an upcoming engagement creates the job straight away.
+
+**Whiteboard** is the weekly plan per trainee (week ending Friday), filled in by managers. Each trainee has a block with
+**Accounting, Annual, Payroll, Tax and Other / unbillable / leave** sections:
+- **Rows appear automatically from the work allocated to the trainee:**
+  - Accounting in its due week (or the lead weeks before it, set per trainee), or spread up to the due date
+  - Payroll in the week a pay run or EMP201 is due
+  - Annual only when it's the trainee's turn, from its planned month (jobs waiting on the client show greyed out)
+- **Per row:** budget hours, hours planned in earlier weeks, remaining, a suggestion (guidance only), **planned this week**, remaining after, status, reason and note.
+- **Spare rows** in every section for work added during the week. **Leave rows** (annual / study / sick / other) come off capacity.
+- **Capacity strip:** planning hours less leave, against what's planned (including standing review and unbillable hours), as **Free / (over)**.
+- **Month ahead** shows capacity, plan, suggestion and free hours per trainee for the coming weeks.
+- **Reallocate** lists open work with no active trainee.
+- **Trainee settings:** who is planned, hours per week, review and unbillable hours, accounting timing and lead weeks.
+- **Budget hours** are set per job on the client's Services (accounting per month, payroll per pay run, annual per engagement) and can be changed on each job.
+
+Actual hours from Sage (actual vs plan, reasons summary, suggestions from past cycles) are the next phase.
+
 ## Email reminders (2 days before each deadline)
 
 Each trainee gets **one email listing their unfinished jobs**, sent two days before the deadline, or on the Friday before if that day falls on a weekend.

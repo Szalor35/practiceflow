@@ -230,6 +230,14 @@ class User(db.Model):
     active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=utcnow)
     last_login = db.Column(db.DateTime)
+    # whiteboard planning (trainees)
+    wb_planned = db.Column(db.Boolean)  # planned on the whiteboard; None = default (trainees yes, managers no)
+    wb_hours_week = db.Column(db.Float, default=40.0)  # planning hours per week
+    wb_timing = db.Column(db.String(10), default="due")  # accounting: "due" = in the due week, "spread" = to due date
+    wb_lead_15 = db.Column(db.Integer, default=1)  # lead weeks before the due week, clients due on the 15th
+    wb_lead_other = db.Column(db.Integer, default=0)  # lead weeks, clients due on other days
+    wb_review_hours = db.Column(db.Float, default=0.0)  # standing review hours per week
+    wb_unbillable_hours = db.Column(db.Float, default=1.0)  # allowed unbillable hours per week
 
     division = db.relationship("Division", foreign_keys=[division_id])
 
@@ -241,6 +249,15 @@ class User(db.Model):
     def is_manager(self):
         """Managers, partners and admins can sign off reviews and manage work."""
         return self.role in ("manager", "partner", "admin")
+
+    @property
+    def on_whiteboard(self):
+        return self.active and (self.wb_planned if self.wb_planned is not None else self.role == "staff")
+
+    @property
+    def code(self):
+        parts = [p for p in (self.name or self.email).replace(".", " ").split() if p]
+        return "".join(p[0] for p in parts[:3]).upper() or "?"
 
     @property
     def is_trainee(self):
@@ -426,6 +443,7 @@ class ClientService(db.Model):
     assignee_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     reviewer_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     frequency = db.Column(db.String(20), default="monthly")  # for monthly services: see SERVICE_FREQUENCIES
+    budget_hours = db.Column(db.Float)  # budgeted hours per job (accounting: per month; annual: per engagement)
     active = db.Column(db.Boolean, default=True)
 
     client = db.relationship("Client", back_populates="services")
@@ -450,6 +468,7 @@ class Task(db.Model):
     stage = db.Column(db.String(120))  # current pipeline stage name (None = not started)
     run_key = db.Column(db.String(30), nullable=False, default="")  # pay runs: one job per pay date
     planned_month = db.Column(db.String(7))  # annual planning: the month the work is scheduled for (YYYY-MM)
+    budget_hours = db.Column(db.Float)  # budgeted hours for this job (copied from the client's service)
     pay_date = db.Column(db.Date)
     returned = db.Column(db.Boolean, default=False)  # sent back to the trainee with review notes
     vat_due = db.Column(db.Boolean, default=False)  # a VAT return falls due in this period
@@ -695,3 +714,40 @@ class Attachment(db.Model):
     @property
     def size_label(self):
         return f"{self.size / 1024:.0f} KB" if self.size < 1024 * 1024 else f"{self.size / 1024 / 1024:.1f} MB"
+
+
+# --------------------------------------------------------------------------- whiteboard (weekly trainee plan)
+WB_SECTIONS = [("accounting", "Accounting"), ("annual", "Annual"), ("payroll", "Payroll"), ("tax", "Tax"),
+               ("other", "Other, unbillable time and leave")]
+WB_STATUSES = ["Done", "Carried forward", "Move to next week", "Not planned for", "Client not attended to"]
+WB_REASONS = ["Client info late / queries", "Review rework", "Leave / absence", "Unplanned or urgent work", "Other"]
+WB_LEAVE_TYPES = ["Annual leave", "Study leave", "Sick leave", "Other leave"]
+
+
+def week_ending(d: date) -> date:
+    """The Friday that names the week (Monday to Sunday) containing d."""
+    return date.fromordinal(d.toordinal() - d.weekday() + 4)
+
+
+class WhiteboardEntry(db.Model):
+    """What a manager planned for a trainee in one week: hours on a job, a spare row, leave, review or unbillable time."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    week_end = db.Column(db.Date, nullable=False, index=True)  # Friday
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), index=True)  # None for spare / leave / review rows
+    section = db.Column(db.String(20), nullable=False, default="other")
+    kind = db.Column(db.String(20), nullable=False, default="job")  # job, spare, leave, review, unbillable
+    label = db.Column(db.String(255), default="")  # spare-row description or leave type
+    client_id = db.Column(db.Integer, db.ForeignKey("client.id"))
+    planned_hours = db.Column(db.Float)
+    status = db.Column(db.String(40), default="")
+    reason = db.Column(db.String(60), default="")
+    note = db.Column(db.Text, default="")
+    updated_by_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
+
+    user = db.relationship("User", foreign_keys=[user_id])
+    task = db.relationship("Task")
+    client = db.relationship("Client")
+    updated_by = db.relationship("User", foreign_keys=[updated_by_id])

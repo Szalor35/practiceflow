@@ -97,6 +97,10 @@ from services import (
     annual_templates,
     planning_items,
     plan_engagement,
+    wb_reallocate,
+    wb_save,
+    wb_trainee_week,
+    wb_trainees,
 )
 
 from storage import UploadError, load as storage_load, save as storage_save
@@ -186,6 +190,15 @@ def _migrate(app):
         ("task", "run_key", "VARCHAR(30) NOT NULL DEFAULT ''"),
         ("task", "pay_date", "DATE"),
         ("task", "planned_month", "VARCHAR(7)"),
+        ("task", "budget_hours", "FLOAT"),
+        ("client_service", "budget_hours", "FLOAT"),
+        ("user", "wb_planned", "BOOLEAN"),
+        ("user", "wb_hours_week", "FLOAT DEFAULT 40"),
+        ("user", "wb_timing", "VARCHAR(10) DEFAULT 'due'"),
+        ("user", "wb_lead_15", "INTEGER DEFAULT 1"),
+        ("user", "wb_lead_other", "INTEGER DEFAULT 0"),
+        ("user", "wb_review_hours", "FLOAT DEFAULT 0"),
+        ("user", "wb_unbillable_hours", "FLOAT DEFAULT 1"),
         ("client", "pay_salaries", "BOOLEAN DEFAULT FALSE"),
         ("client", "salary_pay_day", "INTEGER"),
         ("client", "wages_frequency", "VARCHAR(10) DEFAULT ''"),
@@ -198,7 +211,7 @@ def _migrate(app):
         if col in existing[table]:
             continue
         with db.engine.begin() as conn:
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+            conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {col} {ddl}'))
         app.logger.info("Migrated: added %s.%s", table, col)
         if (table, col) == ("task_template", "show_on_board"):
             for t in TaskTemplate.query.all():
@@ -906,6 +919,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         if f.get("priority") in dict(PRIORITIES) and f["priority"] != t.priority:
             changes.append(f"Priority set to {f['priority']}")
             t.priority = f["priority"]
+        if "budget_hours" in f:
+            try:
+                b = float(f["budget_hours"].replace(",", ".")) if f["budget_hours"].strip() else None
+            except ValueError:
+                b = t.budget_hours
+            if b != t.budget_hours:
+                changes.append(f"Budget set to {b:g} hrs" if b is not None else "Budget cleared")
+                t.budget_hours = b
         if "notes" in f and f["notes"] != (t.notes or ""):
             t.notes = f["notes"]
             changes.append("Notes updated")
@@ -1198,11 +1219,13 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         # the jobs to run: every job of a chosen service (form fields are per service + job),
         # plus any extra recurring jobs ticked individually
+        budgets = {}
         wanted = {}  # template_id -> (assignee, reviewer, frequency)
         for sv in chosen:
             for tpl in sv.templates:
                 if tpl.active and tpl.id not in wanted:
                     key = f"{sv.id}_{tpl.id}"
+                    budgets[tpl.id] = f.get(f"budget_{key}")
                     wanted[tpl.id] = (int_or_none(f.get(f"assignee_{key}")), int_or_none(f.get(f"reviewer_{key}")),
                                       f.get(f"freq_{key}"))
         # Payroll is normally done by the client's accounting trainee and reviewed by the accounting manager:
@@ -1220,6 +1243,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         in_services = {tpl.id for sv in services for tpl in sv.templates}
         for tpl in TaskTemplate.query.filter_by(active=True).all():
             if tpl.id not in in_services and f.get(f"extra_{tpl.id}") == "on":
+                budgets[tpl.id] = f.get(f"budget_x_{tpl.id}")
                 wanted[tpl.id] = (int_or_none(f.get(f"assignee_x_{tpl.id}")), int_or_none(f.get(f"reviewer_x_{tpl.id}")),
                                   f.get(f"freq_x_{tpl.id}"))
 
@@ -1235,6 +1259,16 @@ def create_app(test_config: dict | None = None) -> Flask:
                 moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
             s.active = True
             s.assignee_id, s.reviewer_id = assignee, reviewer
+            if tpl_id in budgets:
+                try:
+                    b = float(str(budgets[tpl_id]).replace(",", ".")) if str(budgets[tpl_id] or "").strip() else None
+                except ValueError:
+                    b = s.budget_hours
+                if b != s.budget_hours:
+                    s.budget_hours = b
+                    # open jobs without their own budget follow the service budget
+                    for t in Task.query.filter(Task.service_id == s.id, Task.status.in_(OPEN_STATUSES)).all():
+                        t.budget_hours = b
             s.frequency = "monthly"  # monthly work is always monthly; only VAT varies
             db.session.flush()
             touched.append(s.id)
@@ -1420,10 +1454,97 @@ def create_app(test_config: dict | None = None) -> Flask:
                                templates=annual_templates(), tpl_id=tpl_id, trainee_id=trainee_id,
                                users=User.query.filter_by(active=True).order_by(User.name).all(), soon=soon)
 
+    # ------------------------------------------------------------------ whiteboard (managers plan trainees per week)
+    def wb_week_param():
+        from models import week_ending
+        d = parse_date(request.values.get("week")) or today()
+        return week_ending(d)
+
     @app.route("/whiteboard")
     @manager_required
     def whiteboard():
-        return render_template("whiteboard.html")
+        from models import WB_LEAVE_TYPES, WB_REASONS, WB_SECTIONS, WB_STATUSES
+        week = wb_week_param()
+        trainees = wb_trainees()
+        only = int_or_none(request.args.get("trainee"))
+        shown = [u for u in trainees if not only or u.id == only]
+        blocks = [wb_trainee_week(u, week) for u in shown]
+        allowed = visible_client_ids(g.user)
+        cq = Client.query.filter_by(active=True)
+        if allowed is not None:
+            cq = cq.filter(Client.id.in_(allowed or {-1}))
+        return render_template("whiteboard.html", week=week, week_start=week - timedelta(days=4),
+                               prev_week=week - timedelta(days=7),
+                               next_week=week + timedelta(days=7), this_week=wb_this_week(), trainees=trainees,
+                               only=only, blocks=blocks, sections=WB_SECTIONS, statuses=WB_STATUSES,
+                               reasons=WB_REASONS, leave_types=WB_LEAVE_TYPES,
+                               clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+                               reallocate=wb_reallocate(today()) if not only else [],
+                               all_trainees=trainees)
+
+    def wb_this_week():
+        from models import week_ending
+        return week_ending(today())
+
+    @app.route("/whiteboard/save", methods=["POST"])
+    @manager_required
+    def whiteboard_save():
+        week = wb_week_param()
+        trainee = db.session.get(User, int_or_none(request.form.get("trainee_id")) or 0) or abort(404)
+        n = wb_save(g.user, trainee, week, request.form)
+        db.session.commit()
+        flash(f"{trainee.display_name}: {n} row(s) saved for the week ending {week:%d %b %Y}." if n else "Nothing changed.",
+              "success")
+        return redirect(url_for("whiteboard", week=week.isoformat(), trainee=request.form.get("only") or None)
+                        + f"#tr-{trainee.id}")
+
+    @app.route("/whiteboard/assign", methods=["POST"])
+    @manager_required
+    def whiteboard_assign():
+        t = db.session.get(Task, int_or_none(request.form.get("task_id")) or 0) or abort(404)
+        uid = int_or_none(request.form.get("assignee_id"))
+        u = db.session.get(User, uid) if uid else None
+        if u:
+            t.assignee_id = u.id
+            db.session.add(TaskUpdate(task_id=t.id, user_id=g.user.id, comment=f"Reallocated to {u.display_name} (whiteboard)"))
+            db.session.commit()
+            flash(f"{t.client.name if t.client else t.title} – {t.title} reallocated to {u.display_name}.", "success")
+        return redirect(url_for("whiteboard", week=request.form.get("week")) + "#reallocate")
+
+    @app.route("/whiteboard/month-ahead")
+    @manager_required
+    def whiteboard_month_ahead():
+        week = wb_week_param()
+        n = max(4, min(12, int_or_none(request.args.get("weeks")) or 6))
+        weeks = [week + timedelta(days=7 * i) for i in range(n)]
+        rows = [{"trainee": u, "weeks": [wb_trainee_week(u, w) for w in weeks]} for u in wb_trainees()]
+        return render_template("whiteboard_month.html", weeks=weeks, rows=rows, n=n, week=week)
+
+    @app.route("/whiteboard/settings", methods=["GET", "POST"])
+    @manager_required
+    def whiteboard_settings():
+        staff = User.query.filter_by(active=True).order_by(User.name).all()
+        if request.method == "POST":
+            f = request.form
+            for u in staff:
+                if f"present_{u.id}" not in f:
+                    continue
+                u.wb_planned = f.get(f"planned_{u.id}") == "on"
+                def fl(name, default):
+                    try:
+                        return max(0.0, float(f.get(f"{name}_{u.id}", default)))
+                    except ValueError:
+                        return default
+                u.wb_hours_week = fl("hours", 40.0)
+                u.wb_review_hours = fl("review", 0.0)
+                u.wb_unbillable_hours = fl("unbill", 1.0)
+                u.wb_timing = "spread" if f.get(f"timing_{u.id}") == "spread" else "due"
+                u.wb_lead_15 = max(0, min(4, int_or_none(f.get(f"lead15_{u.id}")) or 0))
+                u.wb_lead_other = max(0, min(4, int_or_none(f.get(f"leadother_{u.id}")) or 0))
+            db.session.commit()
+            flash("Whiteboard settings saved.", "success")
+            return redirect(url_for("whiteboard_settings"))
+        return render_template("whiteboard_settings.html", staff=staff)
 
     @app.route("/planning/plan", methods=["POST"])
     @manager_required
@@ -1536,6 +1657,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         click.echo("Default divisions and recurring tasks loaded.")
         if demo:
             seed_demo(today())
+            from seed import seed_demo_whiteboard
+            seed_demo_whiteboard(today())
             click.echo("Demo data loaded.")
 
     return app

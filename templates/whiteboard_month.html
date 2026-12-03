@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Month ahead{% endblock %}
+{% macro hrs(v) -%}{% if v is none or v == 0 %}–{% else %}{{ '%.1f'|format(v) }}{% endif %}{%- endmacro %}
+{% block content %}
+<div class="topbar">
+  <div><div class="small"><a href="{{ url_for('whiteboard', week=week.isoformat()) }}">← Whiteboard</a></div><h1>Month ahead</h1>
+    <div class="muted">Capacity (planning hours less leave) against what is planned on the whiteboard, per trainee and week. Only typed hours count; the suggestion shows what the due dates point to.</div></div>
+  <form class="actions" method="get"><input type="hidden" name="week" value="{{ week.isoformat() }}">
+    <select name="weeks" onchange="this.form.submit()" aria-label="Weeks">{% for x in (4, 6, 8, 12) %}<option value="{{ x }}" {{ 'selected' if n == x }}>{{ x }} weeks</option>{% endfor %}</select></form>
+</div>
+<div class="card flush"><div class="table-wrap"><table class="wb-month">
+  <thead>
+    <tr><th rowspan="2">Trainee</th>{% for w in weeks %}<th colspan="4" class="wk {{ 'cur' if loop.first }}"><a href="{{ url_for('whiteboard', week=w.isoformat()) }}">w/e {{ w|dshort }}</a></th>{% endfor %}</tr>
+    <tr>{% for w in weeks %}<th class="right wk-sub">Cap.</th><th class="right wk-sub">Plan</th><th class="right wk-sub">Sugg.</th><th class="right wk-sub">Free</th>{% endfor %}</tr>
+  </thead>
+  <tbody>{% for r in rows %}<tr>
+    <td><b>{{ r.trainee.display_name }}</b></td>
+    {% for b in r.weeks %}
+      <td class="right num wk-l">{{ hrs(b.capacity) }}</td><td class="right num">{{ hrs(b.plan) }}</td><td class="right num muted">{{ hrs(b.suggested) }}</td>
+      <td class="right num">{% if b.free < 0 %}<span class="badge overdue">({{ '%.1f'|format(-b.free) }})</span>{% else %}{{ hrs(b.free) }}{% endif %}</td>
+    {% endfor %}
+  </tr>{% else %}<tr><td colspan="{{ 1 + 4 * weeks|length }}" class="empty">No trainees are planned on the whiteboard.</td></tr>{% endfor %}</tbody>
+</table></div></div>
+{% endblock %}

@@ -1,11 +1,125 @@
 {% extends 'base.html' %}
 {% block title %}Whiteboard{% endblock %}
+{% macro hrs(v) -%}{% if v is none %}{% elif v == 0 %}–{% else %}{{ '%.2f'|format(v) }}{% endif %}{%- endmacro %}
 {% block content %}
-<div class="topbar"><div><h1>Whiteboard</h1><div class="muted">Weekly planning of trainees across Accounting, Payroll and Annual work.</div></div></div>
-<div class="card" style="max-width:720px">
-  <h2>Being designed</h2>
-  <p>This will be the trainee whiteboard: each trainee's monthly Accounting and Payroll work, plus the annual engagements planned
-    for them on <a href="{{ url_for('planning') }}">Annual planning</a>, laid out per week so you can see who is free and who is overloaded.</p>
-  <p class="muted small">It will be built to match the firm's current whiteboard.</p>
+<div class="topbar">
+  <div><h1>Whiteboard · week ending {{ week|d }}</h1>
+    <div class="muted">Mon {{ week_start|dshort }} – Fri {{ week|dshort }}. Type the hours planned this week; the suggestion is guidance only and isn't counted.</div></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('whiteboard', week=prev_week.isoformat(), trainee=only) }}">← Previous</a>
+    <form method="get" style="display:flex;gap:6px">
+      <input type="date" name="week" value="{{ week.isoformat() }}" aria-label="Week" onchange="this.form.submit()">
+      <select name="trainee" aria-label="Trainee" onchange="this.form.submit()"><option value="">All trainees</option>{% for u in trainees %}<option value="{{ u.id }}" {{ 'selected' if only == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>
+    </form>
+    {% if week != this_week %}<a class="btn" href="{{ url_for('whiteboard', trainee=only) }}">This week</a>{% endif %}
+    <a class="btn" href="{{ url_for('whiteboard', week=next_week.isoformat(), trainee=only) }}">Next →</a>
+  </div>
 </div>
+
+<div class="wb-links small"><a href="{{ url_for('whiteboard_month_ahead', week=week.isoformat()) }}">Month ahead →</a> · <a href="{{ url_for('whiteboard_settings') }}">Trainee settings</a>{% if reallocate %} · <a href="#reallocate">Reallocate ({{ reallocate|length }})</a>{% endif %}</div>
+
+{% if not blocks %}
+  <div class="card empty">No trainees are planned on the whiteboard yet. Set who is planned under <a href="{{ url_for('whiteboard_settings') }}">Trainee settings</a>.</div>
+{% endif %}
+
+{# ---------- capacity overview ---------- #}
+{% if blocks|length > 1 %}
+<section class="card flush" style="margin-bottom:16px">
+  <div class="table-wrap"><table class="wb-cap">
+    <thead><tr><th>Trainee</th><th class="right">Capacity</th><th class="right">Review</th><th class="right">Accounting</th><th class="right">Annual</th><th class="right">Payroll, tax &amp; other</th><th class="right">Total planned</th><th class="right">Free / (over)</th></tr></thead>
+    <tbody>{% for b in blocks %}<tr>
+      <td><a href="#tr-{{ b.trainee.id }}">{{ b.trainee.display_name }}</a></td>
+      <td class="right num">{{ hrs(b.capacity) }}{% if b.leave_hours %} <span class="muted small">(leave {{ hrs(b.leave_hours) }})</span>{% endif %}</td>
+      <td class="right num">{{ hrs(b.review_hours) }}</td><td class="right num">{{ hrs(b.totals.accounting) }}</td><td class="right num">{{ hrs(b.totals.annual) }}</td>
+      <td class="right num">{{ hrs(b.totals.payroll + b.totals.tax + b.totals.other + b.unbillable_hours) }}</td>
+      <td class="right num"><b>{{ hrs(b.plan) }}</b></td>
+      <td class="right num">{% if b.free < 0 %}<span class="badge overdue">({{ '%.2f'|format(-b.free) }})</span>{% else %}{{ hrs(b.free) }}{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
+{# ---------- one block per trainee ---------- #}
+{% for b in blocks %}
+{% set u = b.trainee %}
+<section class="card flush wb-block" id="tr-{{ u.id }}">
+  <form method="post" action="{{ url_for('whiteboard_save') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="week" value="{{ week.isoformat() }}">
+    <input type="hidden" name="trainee_id" value="{{ u.id }}"><input type="hidden" name="only" value="{{ only or '' }}">
+    <div class="wb-head">
+      <div><span class="tag">{{ u.code }}</span> <b>{{ u.display_name }}</b>
+        <span class="muted small">· {{ '%g'|format(u.wb_hours_week or 40) }} hrs/week · accounting {{ 'in the due week' if (u.wb_timing or 'due') == 'due' else 'spread to the due date' }}</span></div>
+      <div class="wb-strip">
+        <span>Capacity <b>{{ hrs(b.capacity) }}</b></span><span>Review <b>{{ hrs(b.review_hours) }}</b></span>
+        <span>Accounting <b>{{ hrs(b.totals.accounting) }}</b></span><span>Annual <b>{{ hrs(b.totals.annual) }}</b></span>
+        <span>Payroll, tax &amp; other <b>{{ hrs(b.totals.payroll + b.totals.tax + b.totals.other + b.unbillable_hours) }}</b></span>
+        <span>Planned <b>{{ hrs(b.plan) }}</b></span>
+        <span class="{{ 'over' if b.free < 0 }}">Free / (over) <b>{{ ('(%.2f)'|format(-b.free)) if b.free < 0 else hrs(b.free) }}</b></span>
+        <span class="muted">Suggested {{ hrs(b.suggested) or '–' }}</span>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="wb-table">
+      <thead><tr><th>Client</th><th>Job · next due / stage</th><th class="right">Budget</th><th class="right">Planned before</th><th class="right">Remaining</th><th class="right">Suggested</th><th class="right">Planned this week</th><th class="right">Remaining after</th><th>Status</th><th>Reason</th><th>Note</th></tr></thead>
+      {% for sec, label in sections %}
+      <tbody>
+        <tr class="wb-band"><td colspan="11">{{ label|upper }}{% if sec != 'other' %} <span class="small">· {{ hrs(b.totals[sec]) or '0' }} hrs</span>{% endif %}</td></tr>
+        {% for r in b.sections[sec] %}
+        <tr class="{{ 'wb-grey' if r.grey }} {{ 'wb-over' if r.remaining is not none and r.remaining < 0 }}">
+          <td>{% if r.task %}<a href="{{ url_for('task_detail', task_id=r.task.id, back=request.full_path) }}">{{ r.client.name if r.client else r.title }}</a>{% if r.priority == 'high' %} <span class="badge prio-high">High</span>{% endif %}
+              {% else %}{{ r.client.name if r.client else '' }} <span class="muted">{{ r.title }}</span>{% endif %}</td>
+          <td class="small">{% if r.task %}{{ r.task.title }}<div class="cell-sub">{{ r.next_due }}</div>{% else %}{{ 'Spare row' }}{% endif %}</td>
+          <td class="right num">{{ hrs(r.budget) }}</td><td class="right num">{{ hrs(r.used) }}</td>
+          <td class="right num {{ 'neg' if r.remaining_before is not none and r.remaining_before < 0 }}">{{ hrs(r.remaining_before) }}</td>
+          <td class="right num muted">{{ hrs(r.suggested) }}</td>
+          <td class="right">{% if not r.grey %}<input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ r.key }}" value="{{ r.planned if r.planned is not none else '' }}" placeholder="{{ '%.2f'|format(r.suggested) if r.suggested else '' }}" aria-label="Planned hours">{% else %}<span class="muted small">nothing to plan</span>{% endif %}</td>
+          <td class="right num {{ 'neg' if r.remaining is not none and r.remaining < 0 }}">{{ hrs(r.remaining) }}</td>
+          <td><select name="status__{{ r.key }}" aria-label="Status"><option value=""></option>{% for s in statuses %}<option {{ 'selected' if r.status == s }}>{{ s }}</option>{% endfor %}</select></td>
+          <td><select name="reason__{{ r.key }}" aria-label="Reason"><option value=""></option>{% for s in reasons %}<option {{ 'selected' if r.reason == s }}>{{ s }}</option>{% endfor %}</select></td>
+          <td><input type="text" name="note__{{ r.key }}" value="{{ r.note }}" aria-label="Note"></td>
+        </tr>
+        {% endfor %}
+        {% if sec == 'other' %}
+          {% for key, lab, val, e in [('review', 'Review', b.review_hours, b.review), ('unbillable', 'Unbillable time', b.unbillable_hours, b.unbillable)] %}
+          <tr><td colspan="2"><b>{{ lab }}</b> <span class="muted small">{{ 'standing ' ~ ('%g'|format(val)) ~ ' hrs unless changed' if not e or e.planned_hours is none else '' }}</span></td><td colspan="4"></td>
+            <td class="right"><input class="wb-hrs" type="number" step="0.25" min="0" name="hours__{{ key }}" value="{{ e.planned_hours if e and e.planned_hours is not none else '' }}" placeholder="{{ '%g'|format(val) }}" aria-label="{{ lab }} hours"></td>
+            <td></td><td></td><td></td><td><input type="text" name="note__{{ key }}" value="{{ e.note if e else '' }}" aria-label="Note"></td></tr>
+          {% endfor %}
+          {% for e in b.leave %}
+          <tr class="wb-leave"><td colspan="2"><select name="label__e{{ e.id }}" aria-label="Leave type">{% for l in leave_types %}<option {{ 'selected' if e.label == l }}>{{ l }}</option>{% endfor %}</select></td><td colspan="4" class="small muted">comes off capacity</td>
+            <td class="right"><input class="wb-hrs" type="number" step="0.5" min="0" name="hours__e{{ e.id }}" value="{{ e.planned_hours if e.planned_hours is not none else '' }}" aria-label="Leave hours"></td>
+            <td></td><td></td><td></td><td><input type="text" name="note__e{{ e.id }}" value="{{ e.note }}" aria-label="Note"></td></tr>
+          {% endfor %}
+          {% for n in range(2 - (b.leave|length) if b.leave|length < 2 else 0) %}
+          <tr class="wb-leave wb-new"><td colspan="2"><select name="label__new-leave-other-{{ n }}" aria-label="Leave type"><option value="">Leave…</option>{% for l in leave_types %}<option>{{ l }}</option>{% endfor %}</select></td><td colspan="4" class="small muted">1 day = 8 hrs, half day = 4</td>
+            <td class="right"><input class="wb-hrs" type="number" step="0.5" min="0" name="hours__new-leave-other-{{ n }}" aria-label="Leave hours"></td><td></td><td></td><td></td><td><input type="text" name="note__new-leave-other-{{ n }}" aria-label="Note"></td></tr>
+          {% endfor %}
+        {% endif %}
+        {# a spare row in every section, for work added during the week #}
+        <tr class="wb-new"><td><select name="client__new-spare-{{ sec }}-0" aria-label="Client"><option value="">Client (optional)…</option>{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></td>
+          <td><input type="text" name="label__new-spare-{{ sec }}-0" placeholder="Add work, e.g. EMP201 submissions" aria-label="Description"></td><td colspan="4"></td>
+          <td class="right"><input class="wb-hrs" type="number" step="0.25" min="0" name="hours__new-spare-{{ sec }}-0" aria-label="Hours"></td><td></td>
+          <td><select name="status__new-spare-{{ sec }}-0" aria-label="Status"><option value=""></option>{% for s in statuses %}<option>{{ s }}</option>{% endfor %}</select></td><td></td>
+          <td><input type="text" name="note__new-spare-{{ sec }}-0" aria-label="Note"></td></tr>
+      </tbody>
+      {% endfor %}
+    </table></div>
+    <div class="wb-foot"><button class="btn primary">Save {{ u.display_name.split(' ')[0] }}'s week</button>
+      <span class="help">Planned hours count towards the total; empty means not planned. Grey rows are waiting on the client.</span></div>
+  </form>
+</section>
+{% endfor %}
+
+{% if reallocate %}
+<section class="card flush" id="reallocate" style="margin-top:16px">
+  <div class="card-head" style="padding:14px 16px 0"><h2>Reallocate</h2><span class="small muted">Open work with no active trainee – choose who does it</span></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Client</th><th>Job</th><th>Due</th><th>Allocate to</th></tr></thead>
+    <tbody>{% for t in reallocate %}<tr><td>{{ t.client.name if t.client else '' }}</td><td>{{ t.title }}<div class="cell-sub">{{ t.division.name }}{% if t.planned_month %} · planned {{ period_label(t.planned_month) }}{% endif %}</div></td><td class="num">{{ t.due_date|d }}</td>
+      <td><form method="post" action="{{ url_for('whiteboard_assign') }}" style="display:flex;gap:6px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="task_id" value="{{ t.id }}"><input type="hidden" name="week" value="{{ week.isoformat() }}">
+        <select name="assignee_id" aria-label="Trainee"><option value="">Choose trainee…</option>{% for u in all_trainees %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select>
+        <button class="btn sm">Allocate</button></form></td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
 {% endblock %}

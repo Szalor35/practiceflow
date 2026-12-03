@@ -18,6 +18,7 @@
       <td class="small muted">{% if tpl.frequency == 'salaries' %}{{ 'Monthly, pay day ' ~ (client.salary_pay_day or 25) if client.pay_salaries else 'Not used' }}{% elif tpl.frequency == 'wages' %}{{ payroll_summary(client).split(' + ')[-1] if client.wages_frequency else 'Not used' }}{% elif tpl.frequency == 'monthly' %}Monthly{% if tpl.has_vat_stages %}{% if client.vat_category %} · VAT {{ VAT_SHORT[client.vat_category] }}{% else %} · no VAT{% endif %}{% endif %}{% elif tpl.frequency == 'vat' %}{{ VAT_SHORT[client.vat_category or ''] }}{% else %}{{ tpl.schedule_text.split(' · ')[0] }}{% endif %}</td>
       <td><select name="assignee_{{ prefix }}" aria-label="Trainee" {{ 'disabled' if not can_edit }}><option value="">Unallocated</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.assignee_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select></td>
       <td>{% if tpl.requires_review %}<select name="reviewer_{{ prefix }}" aria-label="Manager" {{ 'disabled' if not can_edit }}><option value="">—</option>{% for u in users if u.is_manager %}<option value="{{ u.id }}" {{ 'selected' if s and s.active and s.reviewer_id == u.id }}>{{ u.display_name }}</option>{% endfor %}</select>{% else %}<span class="muted small">No review</span>{% endif %}</td>
+      <td><input type="number" step="0.25" min="0" name="budget_{{ prefix }}" value="{{ '%g'|format(s.budget_hours) if s and s.active and s.budget_hours is not none else '' }}" placeholder="hrs" aria-label="Budget hours" style="width:72px" {{ 'disabled' if not can_edit }}></td>
     {%- endmacro %}
     <section class="card flush">
       <div class="card-head" style="padding:16px 18px 0"><h2>Services</h2>
@@ -57,7 +58,7 @@
               </div>
               {% endif %}
               <div class="table-wrap"><table>
-                <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th></tr></thead>
+                <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th><th title="Budgeted hours per job: accounting per month, payroll per pay run, annual per engagement">Budget hrs</th></tr></thead>
                 <tbody>
                 {% for tpl in sv.templates if tpl.active and (not g.user.is_trainee or tpl in templates) %}
                   {% set s = services.get(tpl.id) %}
@@ -74,7 +75,7 @@
         <div class="svc on">
           <div class="svc-head"><span><b>Other recurring jobs</b><span class="cell-sub">Jobs not part of a service</span></span></div>
           <div class="svc-jobs"><div class="table-wrap"><table>
-            <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th></tr></thead>
+            <thead><tr><th>Job</th><th>When</th><th>Trainee</th><th>Manager</th><th title="Budgeted hours per job: accounting per month, payroll per pay run, annual per engagement">Budget hrs</th></tr></thead>
             <tbody>{% for tpl in extras %}{% set s = services.get(tpl.id) %}
               <tr><td><label class="check"><input type="checkbox" name="extra_{{ tpl.id }}" {{ 'checked' if s and s.active }} {{ 'disabled' if not can_edit }}> <span class="cell-title">{{ tpl.name }}</span></label><div class="cell-sub">{{ tpl.division.name }} · {{ tpl.schedule_text }}</div></td>
                 {{ people_selects('x_' ~ tpl.id, tpl, s) }}</tr>{% endfor %}</tbody>

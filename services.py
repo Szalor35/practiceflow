@@ -92,6 +92,7 @@ def _create_task(svc, tpl, client, period, year, month, run_key, pay_date, run_l
         vat_due=vat,
         vat_due_date=vat_due_date(year, month) if vat else None,
         partner_id=client.partner_id if any(s["kind"] == "partner" for s in tpl.stage_defs) else None,
+        budget_hours=svc.budget_hours,
     )
     task.checklist = build_checklist(tpl, vat)
     db.session.add(task)
@@ -825,3 +826,222 @@ def plan_engagement(user, *, task_id=None, service_id=None, period=None, planned
     if changes:
         db.session.add(TaskUpdate(task_id=t.id, user_id=user.id, comment="Annual planning: " + "; ".join(changes)))
     return t
+
+
+# --------------------------------------------------------------------------- whiteboard (weekly plan per trainee)
+from datetime import timedelta as _td  # noqa: E402
+
+WB_DIVISION_SECTIONS = {"Accounting": "accounting", "Payroll": "payroll", "Annual Financials": "annual",
+                        "Taxation": "tax"}  # Secretarial is not planned on the whiteboard
+
+
+def _section_of(task) -> str | None:
+    return WB_DIVISION_SECTIONS.get(task.division.name) if task.division else None
+
+
+def _lead_weeks(trainee, due: date) -> int:
+    return (trainee.wb_lead_15 if trainee.wb_lead_15 is not None else 1) if due.day == 15 else (trainee.wb_lead_other or 0)
+
+
+def wb_planned_before(task_ids, week_end: date) -> dict:
+    """Hours planned on each job in earlier weeks (any trainee) - 'used so far' until Sage actuals come in."""
+    from models import WhiteboardEntry
+    if not task_ids:
+        return {}
+    rows = (db.session.query(WhiteboardEntry.task_id, db.func.sum(WhiteboardEntry.planned_hours))
+            .filter(WhiteboardEntry.task_id.in_(task_ids), WhiteboardEntry.week_end < week_end)
+            .group_by(WhiteboardEntry.task_id).all())
+    return {tid: float(h or 0) for tid, h in rows}
+
+
+def wb_trainee_week(trainee, week_end: date) -> dict:
+    """Everything on one trainee's block for one week: rows per section, capacity and totals."""
+    from models import WhiteboardEntry, week_ending
+    week_start = week_end - _td(days=4)
+    month = period_str(week_end)
+    entries = WhiteboardEntry.query.filter_by(user_id=trainee.id, week_end=week_end).all()
+    by_task = {e.task_id: e for e in entries if e.task_id}
+    tasks = Task.query.filter(Task.assignee_id == trainee.id).filter(
+        db.or_(Task.status.in_(OPEN_STATUSES), Task.id.in_(list(by_task) or [-1]))).all()
+    tasks += [e.task for e in entries if e.task_id and e.task and e.task.assignee_id != trainee.id]
+    before = wb_planned_before([t.id for t in tasks], week_end)
+    sections = {k: [] for k in ("accounting", "annual", "payroll", "tax", "other")}
+
+    for t in tasks:
+        sec = _section_of(t)
+        if not sec:
+            continue
+        e = by_task.get(t.id)
+        due = t.due_date
+        due_week = week_ending(due) if due else None
+        show, suggest, grey, next_due = False, False, False, (due.strftime("%d %b %Y") if due else "")
+        if sec in ("accounting", "payroll", "tax"):
+            if due_week:
+                if sec == "accounting":
+                    start = (due_week - _td(weeks=_lead_weeks(trainee, due)) if (trainee.wb_timing or "due") == "due"
+                             else due_week - _td(weeks=4))
+                else:
+                    start = due_week - _td(weeks=1) if sec == "payroll" else due_week - _td(weeks=4)
+                overdue = due_week < week_end and t.status in OPEN_STATUSES
+                show = start <= week_end <= due_week or overdue
+                if sec == "accounting" and (trainee.wb_timing or "due") == "spread":
+                    suggest = show
+                else:
+                    suggest = week_end in (start, due_week) or overdue
+        else:  # annual: on the plan when it's the trainee's turn and its planned month has come
+            started = t.stage_index >= 0
+            due_month_ok = (t.planned_month or "0000-00") <= month or started
+            if t.action_by == "Trainee" and due_month_ok:
+                show = True
+            elif t.action_by == "Client" and due_month_ok:
+                show, grey = True, True
+                next_due = "Waiting on client"
+            if t.stage:
+                next_due = "Waiting on client" if grey else t.stage
+            elif t.planned_month:
+                next_due = f"Planned {period_label(t.planned_month)}"
+        if e is not None:
+            show = True
+        if not show:
+            continue
+        budget = t.budget_hours
+        used = before.get(t.id, 0.0)
+        remaining_before = (budget - used) if budget is not None else None
+        suggested = None
+        if suggest and remaining_before and remaining_before > 0:
+            if sec == "accounting" and (trainee.wb_timing or "due") == "spread" and due_week:
+                weeks_left = max(1, (due_week - week_end).days // 7 + 1)
+                suggested = round(remaining_before / weeks_left, 2)
+            else:
+                suggested = round(remaining_before, 2)
+        planned = e.planned_hours if e else None
+        sections[sec].append({
+            "key": f"t{t.id}", "task": t, "client": t.client, "title": t.title, "next_due": next_due,
+            "budget": budget, "used": used, "remaining_before": remaining_before, "suggested": suggested,
+            "planned": planned, "remaining": (remaining_before - (planned or 0)) if remaining_before is not None else None,
+            "status": e.status if e else "", "reason": e.reason if e else "", "note": e.note if e else "",
+            "grey": grey, "kind": "job", "priority": t.priority,
+        })
+    order = lambda r: (r["grey"], r["task"].due_date or date.max, r["client"].name if r["client"] else "")
+    for k in sections:
+        sections[k].sort(key=order)
+
+    # spare rows, review, unbillable and leave
+    def entry_row(e, sec):
+        return {"key": f"e{e.id}", "entry": e, "client": e.client, "title": e.label, "kind": e.kind,
+                "planned": e.planned_hours, "status": e.status, "reason": e.reason, "note": e.note,
+                "budget": None, "used": None, "remaining_before": None, "suggested": None, "remaining": None,
+                "grey": False, "next_due": "", "task": None}
+    for e in entries:
+        if not e.task_id and e.kind == "spare":
+            sections.get(e.section, sections["other"]).append(entry_row(e, e.section))
+    review = next((e for e in entries if e.kind == "review"), None)
+    unbill = next((e for e in entries if e.kind == "unbillable"), None)
+    leave = [e for e in entries if e.kind == "leave"]
+    review_hours = review.planned_hours if review and review.planned_hours is not None else (trainee.wb_review_hours or 0)
+    unbill_hours = unbill.planned_hours if unbill and unbill.planned_hours is not None else (trainee.wb_unbillable_hours or 0)
+    leave_hours = sum(e.planned_hours or 0 for e in leave)
+
+    def total(sec):
+        return sum(r["planned"] or 0 for r in sections[sec] if not r["grey"])
+    acc, ann, pay, tax, oth = (total(s) for s in ("accounting", "annual", "payroll", "tax", "other"))
+    capacity = (trainee.wb_hours_week if trainee.wb_hours_week is not None else 40.0) - leave_hours
+    plan = acc + ann + pay + tax + oth + review_hours + unbill_hours
+    return {
+        "trainee": trainee, "week_end": week_end, "week_start": week_start, "sections": sections,
+        "review": review, "review_hours": review_hours, "unbillable": unbill, "unbillable_hours": unbill_hours,
+        "leave": leave, "leave_hours": leave_hours,
+        "totals": {"accounting": acc, "annual": ann, "payroll": pay, "tax": tax, "other": oth},
+        "capacity": capacity, "plan": plan, "free": capacity - plan,
+        "suggested": sum(r["suggested"] or 0 for s in sections.values() for r in s),
+    }
+
+
+def wb_trainees():
+    return [u for u in User.query.filter_by(active=True).order_by(User.name).all() if u.on_whiteboard]
+
+
+def wb_reallocate(today: date):
+    """Open work with no active owner, due in the next 8 weeks (or annual work already planned)."""
+    soon = today + _td(weeks=8)
+    out = []
+    for t in Task.query.filter(Task.status.in_(OPEN_STATUSES)).all():
+        sec = _section_of(t)
+        if not sec:
+            continue
+        owner_ok = t.assignee is not None and t.assignee.active
+        if owner_ok:
+            continue
+        if sec == "annual" or (t.due_date and t.due_date <= soon):
+            out.append(t)
+    out.sort(key=lambda t: (t.due_date or date.max))
+    return out
+
+
+def wb_save(manager, trainee, week_end: date, form) -> int:
+    """Save one trainee's block from the whiteboard form. Returns the number of rows changed."""
+    from models import WB_LEAVE_TYPES, WB_REASONS, WB_STATUSES, WhiteboardEntry
+
+    def num(v):
+        try:
+            return round(float(str(v).replace(",", ".")), 2) if str(v).strip() != "" else None
+        except ValueError:
+            return None
+    changed = 0
+    existing = {e.id: e for e in WhiteboardEntry.query.filter_by(user_id=trainee.id, week_end=week_end)}
+    by_task = {e.task_id: e for e in existing.values() if e.task_id}
+    keys = {k.split("__", 1)[1] for k in form.keys() if "__" in k}
+    for key in keys:
+        hours = num(form.get(f"hours__{key}"))
+        status = form.get(f"status__{key}", "")
+        status = status if status in WB_STATUSES else ""
+        reason = form.get(f"reason__{key}", "")
+        reason = reason if reason in WB_REASONS else ""
+        note = (form.get(f"note__{key}") or "").strip()
+        label = (form.get(f"label__{key}") or "").strip()[:255]
+        empty = hours is None and not status and not reason and not note
+        e = None
+        if key.startswith("t") and key[1:].isdigit():
+            tid = int(key[1:])
+            e = by_task.get(tid)
+            if e is None and not empty:
+                task = db.session.get(Task, tid)
+                if not task:
+                    continue
+                e = WhiteboardEntry(user_id=trainee.id, week_end=week_end, task_id=tid, client_id=task.client_id,
+                                    section=_section_of(task) or "other", kind="job")
+                db.session.add(e)
+        elif key.startswith("e") and key[1:].isdigit():
+            e = existing.get(int(key[1:]))
+            if e is None:
+                continue
+            if e.kind in ("spare", "leave") and empty and not label:
+                db.session.delete(e)
+                changed += 1
+                continue
+        elif key in ("review", "unbillable"):
+            e = next((x for x in existing.values() if x.kind == key), None)
+            if e is None and hours is not None:
+                e = WhiteboardEntry(user_id=trainee.id, week_end=week_end, section="other", kind=key,
+                                    label="Review" if key == "review" else "Unbillable time")
+                db.session.add(e)
+        elif key.startswith("new-"):
+            _, kind, sec, _n = (key.split("-") + ["", "", ""])[:4]
+            if kind not in ("spare", "leave") or (empty and not label):
+                continue
+            if kind == "leave" and label not in WB_LEAVE_TYPES:
+                label = "Other leave"
+            client_id = form.get(f"client__{key}")
+            e = WhiteboardEntry(user_id=trainee.id, week_end=week_end, section=sec if sec else "other", kind=kind,
+                                label=label, client_id=int(client_id) if client_id and client_id.isdigit() else None)
+            db.session.add(e)
+        if e is None:
+            continue
+        new_vals = (hours, status, reason, note)
+        if (e.planned_hours, e.status or "", e.reason or "", e.note or "") != new_vals or (label and e.label != label):
+            e.planned_hours, e.status, e.reason, e.note = new_vals
+            if label and e.kind in ("spare", "leave"):
+                e.label = label
+            e.updated_by_id = manager.id
+            changed += 1
+    return changed

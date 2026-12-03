@@ -21,7 +21,7 @@
     {% if it.task %}<a class="cell-title" href="{{ url_for('task_detail', task_id=it.task.id, back=request.full_path) }}">{{ it.client.name }}</a>{% else %}<span class="cell-title">{{ it.client.name }}</span>{% endif %}
     <span class="tag">{{ it.template.name }}</span>
   </div>
-  <div class="cell-sub">YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][it.client.year_end_month or 2] }} · due {{ it.due_date|d }}{% if it.client.partner %} · {{ it.client.partner.display_name }}{% endif %}</div>
+  <div class="cell-sub">{% if (it.task.budget_hours if it.task else it.service.budget_hours) is not none %}{{ '%g'|format(it.task.budget_hours if it.task else it.service.budget_hours) }} hrs · {% endif %}YE {{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][it.client.year_end_month or 2] }} · due {{ it.due_date|d }}{% if it.client.partner %} · {{ it.client.partner.display_name }}{% endif %}</div>
   <div class="kbadges">
     {% if not it.opened %}<span class="tag" title="Opens {{ period_label(it.period) }}; planning it creates the job now">Opens {{ period_label(it.period) }}</span>{% elif it.task.stage %}<span class="tag">{{ it.task.stage }}</span>{% endif %}
     {% if late %}<span class="badge overdue">⚠ planned after due date</span>{% elif urgent %}<span class="badge overdue">⚠ due soon – not planned</span>{% endif %}

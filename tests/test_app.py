@@ -849,3 +849,88 @@ def test_annual_planning(app):
     # trainees can't use the planning board
     assert t.get("/planning").status_code == 403
     assert t.post("/planning/plan", data={"csrf_token": "tok", "key": f"t{job.id if False else 0}"}).status_code == 403
+
+
+def test_whiteboard_week_and_rows(app):
+    """Accounting appears in its due week (week before for the 15th); annual only when it's the trainee's turn;
+    planned hours, leave and capacity add up; only managers can use the whiteboard."""
+    from datetime import date, timedelta
+    from models import Client, ClientService, Service, User, WhiteboardEntry, week_ending
+    from services import generate_tasks_for_period, wb_trainee_week
+    assert week_ending(date(2027, 3, 15)) == date(2027, 3, 19)      # Mon 15 -> Fri 19
+    assert week_ending(date(2027, 3, 14)) == date(2027, 3, 12)      # Sun 14 -> Fri 12 (Mon-Sun week)
+    with app.app_context():
+        u = User(email="wb.trainee@example.com", name="Wendy Board", role="staff", wb_hours_week=40,
+                 wb_lead_15=1, wb_lead_other=0, wb_review_hours=2, wb_unbillable_hours=1)
+        db.session.add(u)
+        acc = Service.query.filter_by(name="Accounting").one()
+        c = Client(name="Board Co", code="BOARD", year_end_month=2, deadline_day=15, active=True)
+        db.session.add(c); db.session.flush()
+        cs = ClientService(client_id=c.id, template_id=acc.templates[0].id, assignee_id=u.id, budget_hours=6)
+        db.session.add(cs); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])    # due 15 Apr 2027 (Thu)
+        t = Task.query.filter_by(client_id=c.id).one()
+        assert t.budget_hours == 6 and t.due_date == date(2027, 4, 15)
+        due_week = week_ending(t.due_date)                            # Fri 16 Apr
+        def rows(week):
+            return [r for r in wb_trainee_week(u, week)["sections"]["accounting"] if r["task"] and r["task"].id == t.id]
+        assert not rows(due_week - timedelta(weeks=2))                # too early
+        r = rows(due_week - timedelta(weeks=1))                       # lead week for a 15th client
+        assert r and r[0]["suggested"] == 6
+        assert rows(due_week)                                         # still shows in the due week
+        uid, tid, wk = u.id, t.id, due_week - timedelta(weeks=1)
+    m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    r = m.post("/whiteboard/save", data={"csrf_token": "tok", "week": wk.isoformat(), "trainee_id": uid,
+                                         f"hours__t{tid}": "5", f"status__t{tid}": "Carried forward",
+                                         "label__new-leave-other-0": "Annual leave", "hours__new-leave-other-0": "8",
+                                         "label__new-spare-payroll-0": "EMP201 submissions",
+                                         "hours__new-spare-payroll-0": "1.5"})
+    assert r.status_code == 302
+    with app.app_context():
+        u = db.session.get(User, uid)
+        b = wb_trainee_week(u, wk)
+        assert b["leave_hours"] == 8 and b["capacity"] == 32
+        assert b["totals"]["accounting"] == 5 and b["totals"]["payroll"] == 1.5
+        assert b["plan"] == 5 + 1.5 + 2 + 1 and b["free"] == 32 - 9.5        # review 2 + unbillable 1
+        row = next(r for r in b["sections"]["accounting"] if r["task"] and r["task"].id == tid)
+        assert row["status"] == "Carried forward" and row["remaining"] == 1
+        # next week: 5 hrs planned before, 1 left - suggested in the due week
+        nb = wb_trainee_week(u, wk + timedelta(weeks=1))
+        row = next(r for r in nb["sections"]["accounting"] if r["task"] and r["task"].id == tid)
+        assert row["used"] == 5 and row["suggested"] == 1
+    page = m.get(f"/whiteboard?week={wk.isoformat()}&trainee={uid}").get_data(as_text=True)
+    assert "Board Co" in page and "EMP201 submissions" in page and "Annual leave" in page
+    assert m.get("/whiteboard/month-ahead").status_code == 200 and m.get("/whiteboard/settings").status_code == 200
+    tr = app.test_client(); login(tr, "aisha.patel@example.com")
+    assert tr.get("/whiteboard").status_code == 403                   # managers use the whiteboard
+    assert tr.post("/whiteboard/save", data={"csrf_token": "tok", "trainee_id": uid}).status_code == 403
+
+
+def test_whiteboard_annual_turn(app):
+    """An annual engagement is on the trainee's plan only when it's their turn (not while with the reviewer)."""
+    from models import Client, ClientService, Service, User, week_ending
+    from services import generate_tasks_for_period, stage_action, wb_trainee_week
+    from datetime import date
+    with app.app_context():
+        u = User.query.filter_by(email="kabelo.molefe@example.com").first()
+        mgr = User.query.filter_by(email="megan.smith@example.com").first()
+        comp = Service.query.filter_by(name="Compilation").one()
+        c = Client(name="Turn Co", code="TURN", year_end_month=2, deadline_day=25, active=True)
+        db.session.add(c); db.session.flush()
+        cs = ClientService(client_id=c.id, template_id=comp.templates[0].id, assignee_id=u.id, reviewer_id=mgr.id)
+        db.session.add(cs); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])
+        t = Task.query.filter_by(client_id=c.id).one()
+        wk = week_ending(date(2027, 3, 10))
+        on = lambda: any(r["task"] and r["task"].id == t.id and not r["grey"]
+                         for r in wb_trainee_week(u, wk)["sections"]["annual"])
+        t.planned_month = "2027-04"; db.session.commit()
+        assert not on()                                   # planned for April - not on the March plan
+        t.planned_month = "2027-03"; db.session.commit()
+        assert on()                                       # planned this month, trainee's turn
+        stage_action(u, t, "start"); db.session.commit()
+        # jump to manager review: with the reviewer -> off the trainee's plan
+        t.stage = "Manager review"; t.status = "review"; db.session.commit()
+        assert not on()
+        stage_action(mgr, t, "send_back", notes=["Fix note 3"]); db.session.commit()
+        assert on()                                       # review notes to clear -> back on the plan

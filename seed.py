@@ -439,6 +439,19 @@ def seed_defaults():
     seed_services()
 
 
+def _demo_budget(job: str, rnd) -> float:
+    """Typical budget hours per job for the demo data."""
+    if job == "Monthly accounting":
+        return rnd.choice([2, 3, 4, 6, 8, 10.75, 12])
+    if job in ("Audit", "Compilation", "Independent review", "Body corporate", "Attorneys trust"):
+        return round(rnd.uniform(8, 60) * 4) / 4
+    return {"VAT201 submission (VAT only)": 1.5, "Salaries pay run": 1.5, "Wages pay run": 1.0,
+            "EMP201 submission & payment": 0.5, "EMP201 submission (EMP only)": 0.75,
+            "EMP501 interim reconciliation": 2.0, "EMP501 annual reconciliation": 3.0,
+            "Income tax return (ITR14 / ITR12)": 3.0, "Provisional tax (IRP6)": 1.5,
+            "CIPC annual return": 0.5}.get(job, 2.0)
+
+
 def seed_demo(today):
     """Fake staff, clients and 12 months of history so the dashboards have something to show."""
     rnd = random.Random(42)
@@ -538,6 +551,7 @@ def seed_demo(today):
                 elif tpl.division.name == "Payroll":
                     assignee, reviewer = pay_trainee, acc_manager
                 db.session.add(ClientService(client_id=c.id, template_id=tpl.id, frequency=freq,
+                                             budget_hours=_demo_budget(tpl.name, rnd),
                                              assignee_id=assignee.id,
                                              reviewer_id=reviewer.id if (reviewer and tpl.requires_review) else None))
         clients.append(c)
@@ -556,7 +570,7 @@ def seed_demo(today):
             continue
         due = t.due_date
         if due and due < today - timedelta(days=45):
-            status = "completed" if rnd.random() < 0.985 else "awaiting_client"
+            status = "completed"
         elif due and due < today - timedelta(days=3):
             r = rnd.random()
             status = "completed" if r < 0.86 else ("review" if r < 0.92 else "awaiting_client" if r < 0.96 else "in_progress")
@@ -629,4 +643,27 @@ def seed_demo(today):
                     t.returned = True
                 t.status = status_for_stage(defs, idx, t.returned)
     # pipeline jobs that were never touched stay 'Not started' (stage None)
+    db.session.commit()
+
+
+def seed_demo_whiteboard(today):
+    """Plan this week for the trainees: planned hours on their due work, a leave row, some statuses."""
+    from models import WhiteboardEntry, week_ending
+    from services import wb_trainee_week, wb_trainees
+    rnd = random.Random(7)
+    week = week_ending(today)
+    for u in wb_trainees():
+        block = wb_trainee_week(u, week)
+        for sec in ("accounting", "payroll", "annual"):
+            for r in block["sections"][sec]:
+                if r["grey"] or not r["task"]:
+                    continue
+                if r["suggested"] or rnd.random() < 0.5:
+                    hrs = r["suggested"] or round(rnd.choice([1, 2, 4, 6, 8]), 2)
+                    db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, task_id=r["task"].id,
+                                                   client_id=r["task"].client_id, section=sec, kind="job",
+                                                   planned_hours=hrs, status=rnd.choice(["", "", "Done", "Carried forward"])))
+        if rnd.random() < 0.4:
+            db.session.add(WhiteboardEntry(week_end=week, user_id=u.id, section="other", kind="leave",
+                                           label=rnd.choice(["Annual leave", "Study leave"]), planned_hours=8))
     db.session.commit()
