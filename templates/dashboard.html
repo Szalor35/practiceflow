@@ -132,7 +132,7 @@
       <div class="small muted" style="margin-top:-6px;margin-bottom:8px">Week ending {{ my_week.week_end|d }}</div>
       <dl class="props">
         <dt>Capacity</dt><dd class="num">{{ '%.1f'|format(my_week.capacity) }} hrs{% if my_week.leave_hours %} <span class="muted small">(leave {{ '%g'|format(my_week.leave_hours) }})</span>{% endif %}</dd>
-        <dt>Planned</dt><dd class="num">{{ '%.1f'|format(my_week.plan) }} hrs <span class="muted small">· acc {{ '%g'|format(my_week.totals.accounting) }} · annual {{ '%g'|format(my_week.totals.annual) }} · payroll {{ '%g'|format(my_week.totals.payroll) }}</span></dd>
+        <dt>Planned</dt><dd class="num">{{ '%.1f'|format(my_week.plan) }} hrs <span class="muted small">· acc {{ '%g'|format(my_week.totals.accounting) }} · annual {{ '%g'|format(my_week.totals.annual) }} · payroll {{ '%g'|format(my_week.totals.payroll) }} · tax {{ '%g'|format(my_week.totals.tax) }} · other {{ '%g'|format(my_week.totals.other + my_week.unbillable_hours) }}</span></dd>
         <dt>Free</dt><dd class="num">{% if my_week.free < 0 %}<span class="badge overdue">over by {{ '%.1f'|format(-my_week.free) }} hrs</span>{% else %}{{ '%.1f'|format(my_week.free) }} hrs{% endif %}</dd>
       </dl>
     </section>

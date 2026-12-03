@@ -26,12 +26,13 @@
 {% if blocks|length > 1 %}
 <section class="card flush" style="margin-bottom:16px">
   <div class="table-wrap"><table class="wb-cap">
-    <thead><tr><th>Trainee</th><th class="right">Capacity</th><th class="right">Review</th><th class="right">Accounting</th><th class="right">Annual</th><th class="right">Payroll, tax &amp; other</th><th class="right">Total planned</th><th class="right">Free / (over)</th></tr></thead>
+    <thead><tr><th>Trainee</th><th class="right">Capacity</th><th class="right">Review</th><th class="right">Accounting</th><th class="right">Annual</th><th class="right">Payroll</th><th class="right">Tax</th><th class="right">Other</th><th class="right">Total planned</th><th class="right">Free / (over)</th></tr></thead>
     <tbody>{% for b in blocks %}<tr>
       <td><a href="#tr-{{ b.trainee.id }}">{{ b.trainee.display_name }}</a></td>
       <td class="right num">{{ hrs(b.capacity) }}{% if b.leave_hours %} <span class="muted small">(leave {{ hrs(b.leave_hours) }})</span>{% endif %}</td>
       <td class="right num">{{ hrs(b.review_hours) }}</td><td class="right num">{{ hrs(b.totals.accounting) }}</td><td class="right num">{{ hrs(b.totals.annual) }}</td>
-      <td class="right num">{{ hrs(b.totals.payroll + b.totals.tax + b.totals.other + b.unbillable_hours) }}</td>
+      <td class="right num">{{ hrs(b.totals.payroll) }}</td><td class="right num">{{ hrs(b.totals.tax) }}</td>
+      <td class="right num" title="Other work plus unbillable time">{{ hrs(b.totals.other + b.unbillable_hours) }}</td>
       <td class="right num"><b>{{ hrs(b.plan) }}</b></td>
       <td class="right num">{% if b.free < 0 %}<span class="badge overdue">({{ '%.2f'|format(-b.free) }})</span>{% else %}{{ hrs(b.free) }}{% endif %}</td>
     </tr>{% endfor %}</tbody>
@@ -52,7 +53,8 @@
       <div class="wb-strip">
         <span>Capacity <b>{{ hrs(b.capacity) }}</b></span><span>Review <b>{{ hrs(b.review_hours) }}</b></span>
         <span>Accounting <b>{{ hrs(b.totals.accounting) }}</b></span><span>Annual <b>{{ hrs(b.totals.annual) }}</b></span>
-        <span>Payroll, tax &amp; other <b>{{ hrs(b.totals.payroll + b.totals.tax + b.totals.other + b.unbillable_hours) }}</b></span>
+        <span>Payroll <b>{{ hrs(b.totals.payroll) }}</b></span><span>Tax <b>{{ hrs(b.totals.tax) }}</b></span>
+        <span title="Other work plus unbillable time">Other <b>{{ hrs(b.totals.other + b.unbillable_hours) }}</b></span>
         <span>Planned <b>{{ hrs(b.plan) }}</b></span>
         <span class="{{ 'over' if b.free < 0 }}">Free / (over) <b>{{ ('(%.2f)'|format(-b.free)) if b.free < 0 else hrs(b.free) }}</b></span>
         <span class="muted">Suggested {{ hrs(b.suggested) or '–' }}</span>
@@ -62,7 +64,7 @@
       <thead><tr><th>Client</th><th>Job · next due / stage</th><th class="right">Budget</th><th class="right">Planned before</th><th class="right">Remaining</th><th class="right">Suggested</th><th class="right">Planned this week</th><th class="right">Remaining after</th><th>Status</th><th>Reason</th><th>Note</th></tr></thead>
       {% for sec, label in sections %}
       <tbody>
-        <tr class="wb-band"><td colspan="11">{{ label|upper }}{% if sec != 'other' %} <span class="small">· {{ hrs(b.totals[sec]) or '0' }} hrs</span>{% endif %}</td></tr>
+        <tr class="wb-band"><td colspan="11">{{ label|upper }} <span class="small">· {{ hrs(b.totals[sec] + (b.unbillable_hours + b.review_hours if sec == 'other' else 0)) or '0' }} hrs{% if sec == 'other' %} (incl. review and unbillable; leave comes off capacity){% endif %}</span></td></tr>
         {% for r in b.sections[sec] %}
         <tr class="{{ 'wb-grey' if r.grey }} {{ 'wb-over' if r.remaining is not none and r.remaining < 0 }}">
           <td>{% if r.task %}<a href="{{ url_for('task_detail', task_id=r.task.id, back=request.full_path) }}">{{ r.client.name if r.client else r.title }}</a>{% if r.priority == 'high' %} <span class="badge prio-high">High</span>{% endif %}
