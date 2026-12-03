@@ -77,9 +77,10 @@ The test site starts with an **empty database**: your five workflows and service
 
 When new changes are on GitHub, in Cloud Shell:
 ```bash
-cd practiceflow && git pull && bash deploy/setup_test_site.sh
+cd ~/practiceflow && bash deploy/update.sh
 ```
-Press Enter through the questions. Existing resources are re-used, and only the website is rebuilt.
+No questions: it fetches the latest code and rebuilds the website, keeping all settings, secrets and data.
+Only run `deploy/setup_test_site.sh` again to change settings (allowed domains, admins, Google client secret).
 
 ## Good to know for the test phase
 
