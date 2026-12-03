@@ -1213,3 +1213,21 @@ def test_whiteboard_spare_row_dropdowns(app):
 def u_services(u):
     from models import ClientService
     return ClientService.query.filter_by(assignee_id=u.id, active=True).all()
+
+
+def test_stay_signed_in_30_days(app):
+    from datetime import timedelta
+    assert app.permanent_session_lifetime == timedelta(days=30)
+    c = app.test_client(); login(c, "aisha.patel@example.com")
+    with c.session_transaction() as s:
+        s.permanent = True
+    r = c.get("/")
+    cookie = r.headers.get("Set-Cookie", "")
+    assert "Expires=" in cookie or "Max-Age=" in cookie            # a lasting cookie, renewed on each visit
+    # a deactivated user is signed out straight away, whatever the cookie says
+    from models import User
+    with app.app_context():
+        u = User.query.filter_by(email="aisha.patel@example.com").first(); u.active = False; db.session.commit()
+    assert c.get("/").status_code == 302
+    with app.app_context():
+        u = User.query.filter_by(email="aisha.patel@example.com").first(); u.active = True; db.session.commit()

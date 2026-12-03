@@ -245,7 +245,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "1" if not os.environ.get("DEV_LOGIN") == "1" else "0") == "1",
-        PERMANENT_SESSION_LIFETIME=60 * 60 * 12,
+        # Stay signed in for SESSION_DAYS (default 30) since the last visit - each visit renews it.
+        # Deactivated users are still signed out on their next request.
+        PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * max(1, int(os.environ.get("SESSION_DAYS", "30") or 30)),
+        SESSION_REFRESH_EACH_REQUEST=True,
         GOOGLE_CLIENT_ID=os.environ.get("GOOGLE_CLIENT_ID", ""),
         GOOGLE_CLIENT_SECRET=os.environ.get("GOOGLE_CLIENT_SECRET", ""),
         ALLOWED_DOMAINS=_csv_env("ALLOWED_DOMAINS"),
