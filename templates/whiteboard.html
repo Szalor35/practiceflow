@@ -99,8 +99,13 @@
           {% endfor %}
         {% endif %}
         {# a spare row in every section, for work added during the week #}
-        {% if not readonly %}<tr class="wb-new"><td><select name="client__new-spare-{{ sec }}-0" aria-label="Client"><option value="">Client (optional)…</option>{% for c in clients %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></td>
-          <td><input type="text" name="label__new-spare-{{ sec }}-0" placeholder="Add work, e.g. EMP201 submissions" aria-label="Description"></td><td colspan="4"></td>
+        {% if not readonly %}
+        <tr class="wb-new"><td><select name="client__new-spare-{{ sec }}-0" aria-label="Client">
+            <option value="">{{ 'Client…' if sec != 'other' else 'Client (optional)…' }}</option>
+            {% for cid, cname in section_clients[sec] %}<option value="{{ cid }}">{{ cname }}</option>{% endfor %}</select></td>
+          <td class="wb-work"><select name="label__new-spare-{{ sec }}-0" aria-label="Work" class="wb-work-select">
+              <option value="">Work…</option>{% for w in work_options[sec] %}<option>{{ w }}</option>{% endfor %}<option value="__other">Other… (type it)</option></select>
+            <input type="text" name="labeltext__new-spare-{{ sec }}-0" placeholder="Describe the work" aria-label="Describe the work" hidden></td><td colspan="4"></td>
           <td class="right"><input class="wb-hrs" type="number" step="0.25" min="0" name="hours__new-spare-{{ sec }}-0" aria-label="Hours"></td><td></td>
           <td><select name="status__new-spare-{{ sec }}-0" aria-label="Status"><option value=""></option>{% for s in statuses %}<option>{{ s }}</option>{% endfor %}</select></td><td></td>
           <td><input type="text" name="note__new-spare-{{ sec }}-0" aria-label="Note"></td></tr>{% endif %}
@@ -128,4 +133,13 @@
   </table></div>
 </section>
 {% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+// "Other… (type it)" shows a text box next to the work drop-down
+document.querySelectorAll('.wb-work-select').forEach(sel => sel.addEventListener('change', () => {
+  const t = sel.parentElement.querySelector('input[name^="labeltext__"]');
+  t.hidden = sel.value !== '__other'; if (!t.hidden) t.focus();
+}));
+</script>
 {% endblock %}

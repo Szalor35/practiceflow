@@ -1186,3 +1186,30 @@ def test_logo_upload_checks_and_fallback(app, monkeypatch):
     r = app.test_client().get("/brand/logo")
     assert r.status_code == 302 and r.headers["Location"].endswith("/static/brand/logo.svg")
     a.post("/branding", data={"csrf_token": "tok", "action": "reset"})
+
+
+def test_whiteboard_spare_row_dropdowns(app):
+    from datetime import date
+    from models import User, WhiteboardEntry, week_ending, Client
+    with app.app_context():
+        u = User.query.filter_by(email="lerato.nkosi@example.com").first()
+        uid, wk = u.id, week_ending(date.today())
+        pay_client = next(cs.client for cs in u_services(u) if cs.template.division.name == "Payroll")
+        cid, cname = pay_client.id, pay_client.name
+    m = app.test_client(); login(m, "sipho.dlamini@example.com")
+    page = m.get(f"/whiteboard?week={wk.isoformat()}&trainee={uid}").get_data(as_text=True)
+    assert "EMP201 submissions" in page and "Provisional tax (IRP6)" in page and "Other… (type it)" in page
+    m.post("/whiteboard/save", data={"csrf_token": "tok", "week": wk.isoformat(), "trainee_id": uid,
+                                     "client__new-spare-payroll-0": cid, "label__new-spare-payroll-0": "UIF / COIDA",
+                                     "hours__new-spare-payroll-0": "2",
+                                     "label__new-spare-other-0": "__other", "labeltext__new-spare-other-0": "Mentoring a new trainee",
+                                     "hours__new-spare-other-0": "1"})
+    with app.app_context():
+        rows = {(e.section, e.label, e.client_id, e.planned_hours) for e in
+                WhiteboardEntry.query.filter_by(user_id=uid, week_end=wk, kind="spare")}
+        assert ("payroll", "UIF / COIDA", cid, 2.0) in rows and ("other", "Mentoring a new trainee", None, 1.0) in rows
+
+
+def u_services(u):
+    from models import ClientService
+    return ClientService.query.filter_by(assignee_id=u.id, active=True).all()

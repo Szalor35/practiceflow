@@ -722,6 +722,17 @@ WB_SECTIONS = [("accounting", "Accounting"), ("annual", "Annual"), ("payroll", "
 WB_STATUSES = ["Done", "Carried forward", "Move to next week", "Not planned for", "Client not attended to"]
 WB_REASONS = ["Client info late / queries", "Review rework", "Leave / absence", "Unplanned or urgent work", "Other"]
 WB_LEAVE_TYPES = ["Annual leave", "Study leave", "Sick leave", "Other leave"]
+# Work that can be added on a spare row, per whiteboard section ("Other..." lets you type anything else)
+WB_WORK_OPTIONS = {
+    "accounting": ["Monthly accounting", "VAT201", "Bank reconciliations", "Management accounts", "Client queries",
+                   "Catch-up bookkeeping", "Year-end journals"],
+    "annual": ["Audit", "Compilation", "Independent review", "Body corporate", "Attorneys trust", "Clear review notes",
+               "Finalisation", "Senior review"],
+    "payroll": ["Salaries pay run", "Wages pay run", "EMP201 submissions", "EMP501 reconciliation", "UIF / COIDA",
+                "Payroll queries"],
+    "tax": ["ITR14", "ITR12", "Provisional tax (IRP6)", "SARS queries / audits", "Tax clearance", "Tax registrations"],
+    "other": ["Training", "Office admin", "Meetings", "Travel", "Internal work", "Study"],
+}
 
 
 def week_ending(d: date) -> date:

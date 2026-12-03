@@ -1004,6 +1004,8 @@ def wb_save(manager, trainee, week_end: date, form, trainee_mode: bool = False) 
         note = (form.get(f"note__{key}") or "").strip()
         label = (form.get(f"label__{key}") or "").strip()[:255]
         empty = hours is None and not status and not reason and not note
+        if label == "__other" and not (form.get(f"labeltext__{key}") or "").strip():
+            label = ""
         e = None
         if trainee_mode:
             # keep what the manager planned; only status / reason / note come from the trainee
@@ -1041,6 +1043,9 @@ def wb_save(manager, trainee, week_end: date, form, trainee_mode: bool = False) 
                 db.session.add(e)
         elif key.startswith("new-"):
             _, kind, sec, _n = (key.split("-") + ["", "", ""])[:4]
+            if label == "__other":
+                label = (form.get(f"labeltext__{key}") or "").strip()[:255]
+                empty = hours is None and not status and not reason and not note
             if kind not in ("spare", "leave") or (empty and not label):
                 continue
             if kind == "leave" and label not in WB_LEAVE_TYPES:

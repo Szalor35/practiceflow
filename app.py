@@ -42,6 +42,7 @@ from models import (
     SERVICE_FREQUENCIES,
     VAT_CATEGORIES,
     VAT_FREQUENCY,
+    WB_WORK_OPTIONS,
     WEEKDAYS,
     WAGES_FREQUENCIES,
     payroll_summary,
@@ -1560,8 +1561,25 @@ def create_app(test_config: dict | None = None) -> Flask:
                                only=only, blocks=blocks, sections=WB_SECTIONS, statuses=WB_STATUSES,
                                reasons=WB_REASONS, leave_types=WB_LEAVE_TYPES,
                                clients=Client.query.filter_by(active=True).order_by(Client.name).all(),
+                               section_clients=wb_section_clients(), work_options=WB_WORK_OPTIONS,
                                reallocate=wb_reallocate(today()) if not only and not readonly else [],
                                all_trainees=trainees, readonly=readonly)
+
+    def wb_section_clients():
+        """Clients offered on a spare row: those with a service in that section's department."""
+        from services import WB_DIVISION_SECTIONS
+        rows = (db.session.query(Division.name, Client.id, Client.name)
+                .join(TaskTemplate, TaskTemplate.division_id == Division.id)
+                .join(ClientService, ClientService.template_id == TaskTemplate.id)
+                .join(Client, Client.id == ClientService.client_id)
+                .filter(ClientService.active.is_(True), Client.active.is_(True)).distinct().all())
+        out = {sec: {} for sec in ("accounting", "annual", "payroll", "tax", "other")}
+        for div, cid, name in rows:
+            sec = WB_DIVISION_SECTIONS.get(div)
+            if sec:
+                out[sec][cid] = name
+        out["other"] = {c.id: c.name for c in Client.query.filter_by(active=True)}  # any client (optional)
+        return {sec: sorted(v.items(), key=lambda kv: kv[1].lower()) for sec, v in out.items()}
 
     def wb_this_week():
         from models import week_ending
