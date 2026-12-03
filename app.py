@@ -1624,6 +1624,67 @@ def create_app(test_config: dict | None = None) -> Flask:
               "success")
         return redirect(safe_next(f.get("next")))
 
+    # ------------------------------------------------------------------ client data import (Excel)
+    def import_dir():
+        d = os.path.join(app.instance_path, "imports")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    @app.route("/import")
+    @admin_required
+    def import_page():
+        return render_template("import.html", result=None, token=None)
+
+    @app.route("/import/template.xlsx")
+    @admin_required
+    def import_template_download():
+        from import_template import build_template
+        services = [(s.name, [t.name for t in s.templates if t.active])
+                    for s in Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name)]
+        departments = [d.name for d in Division.query.filter_by(active=True).order_by(Division.sort_order)]
+        data = build_template(services, departments)
+        return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="PracticeFlow client import.xlsx"'})
+
+    @app.route("/import/preview", methods=["POST"])
+    @admin_required
+    def import_preview():
+        from importer import parse
+        fs = request.files.get("file")
+        if not fs or not fs.filename.lower().endswith((".xlsx", ".xlsm")):
+            flash("Choose the filled-in import sheet (.xlsx).", "error")
+            return redirect(url_for("import_page"))
+        token = secrets.token_hex(12)
+        path = os.path.join(import_dir(), f"{token}.xlsx")
+        fs.save(path)
+        result = parse(path, app.config["ALLOWED_DOMAINS"])
+        session["import_token"] = token
+        return render_template("import.html", result=result, token=token, filename=fs.filename)
+
+    @app.route("/import/apply", methods=["POST"])
+    @admin_required
+    def import_apply():
+        from importer import apply, parse
+        token = request.form.get("token", "")
+        if not token or token != session.get("import_token") or not token.isalnum():
+            flash("The upload has expired – please upload the file again.", "error")
+            return redirect(url_for("import_page"))
+        path = os.path.join(import_dir(), f"{token}.xlsx")
+        if not os.path.exists(path):
+            flash("The upload has expired – please upload the file again.", "error")
+            return redirect(url_for("import_page"))
+        result = parse(path, app.config["ALLOWED_DOMAINS"])
+        if not result.ok:
+            return render_template("import.html", result=result, token=token, filename="(same file)")
+        out = apply(result, g.user)
+        db.session.commit()
+        created = generate_tasks_for_period(current_period(), g.user, service_ids=out["service_ids"]) if out["service_ids"] else 0
+        os.remove(path)
+        session.pop("import_token", None)
+        flash(f"Imported {out['staff']} staff, {out['clients']} clients and {out['services']} client services; "
+              f"{created} job(s) created for {period_label(current_period())}.", "success")
+        return redirect(url_for("clients"))
+
     # ------------------------------------------------------------------ deadline reminders
     def app_url():
         return os.environ.get("APP_URL") or request.host_url if request else os.environ.get("APP_URL", "")

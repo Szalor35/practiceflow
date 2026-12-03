@@ -1023,3 +1023,90 @@ def test_drag_between_stages(app):
         assert t.stage == "Engagement setup"
         log = [u.comment for u in t.updates]
         assert "Start again - wrong year" in log and "moved on the board" in log
+
+
+def _filled_import(template_bytes, staff, clients, services):
+    import io
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(template_bytes))
+    for tab, rows in (("Staff", staff), ("Clients", clients), ("Services", services)):
+        ws = wb[tab]
+        for i, row in enumerate(rows):
+            for j, v in enumerate(row, 1):
+                ws.cell(row=3 + i, column=j, value=v)   # row 2 is the example row (ignored)
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    return buf
+
+
+def test_client_import(app):
+    from datetime import date
+    from models import Client, ClientService, User
+    a = app.test_client(); login(a, "admin@example.com") if False else None
+    with app.app_context():
+        if not User.query.filter_by(email="admin@example.com").first():
+            db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
+    a = app.test_client(); login(a, "admin@example.com")
+    r = a.get("/import/template.xlsx")
+    assert r.status_code == 200 and r.data[:2] == b"PK"
+    tpl = r.data
+    from openpyxl import load_workbook
+    import io
+    wb = load_workbook(io.BytesIO(tpl))
+    assert wb.sheetnames == ["Read me", "Staff", "Clients", "Services", "Lists"]
+    staff = [["new.trainee@example.com", "New Trainee", "Trainee", "Accounting", "Yes", 43, "In the due week", 1, 0, 0, 1],
+             ["new.partner@example.com", "New Partner", "Partner", "", "No"]]
+    clients = [["IMP001", "Imported Trading (Pty) Ltd", "Company", "", "9000000001", "4000000001", "7000000001",
+                "February", "June", 15, "Two-monthly (Jan, Mar, May...)", "new.partner@example.com", "Sam", "sam@x.co",
+                "Yes", 25, "Weekly", "Friday", None, "Yes", ""],
+               ["IMP002", "Imported Trust", "Trust", "", "", "", "", 6, "", 25, "Not registered", "", "", "", "", "", "", "", "", "", ""]]
+    services = [["IMP001", "Accounting", None, "new.trainee@example.com", "thandi.mokoena@example.com", 6],
+                ["IMP001", "Payroll", None, None, None, 1.5],
+                ["IMP001", "Payroll", "Wages pay run", "lerato.nkosi@example.com", None, 1],
+                ["IMP001", "Audit", None, "kabelo.molefe@example.com", "megan.smith@example.com", 40],
+                ["IMP002", "Compilation", None, "kabelo.molefe@example.com", "megan.smith@example.com", 12]]
+    r = a.post("/import/preview", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "file": (_filled_import(tpl, staff, clients, services), "clients.xlsx")})
+    html = r.get_data(as_text=True)
+    assert "Ready to import" in html and "Imported Trading" in html, html[html.find("Problem"):][:800]
+    with app.test_client() as _:
+        pass
+    with a.session_transaction() as s:
+        token = s["import_token"]
+    r = a.post("/import/apply", data={"csrf_token": "tok", "token": token})
+    assert r.status_code == 302
+    with app.app_context():
+        c = Client.query.filter_by(code="IMP001").one()
+        assert c.vat_category == "A" and c.deadline_day == 15 and c.year_end_month == 2 and c.anniversary_month == 6
+        assert c.partner.email == "new.partner@example.com" and c.pay_salaries and c.wages_frequency == "weekly"
+        assert {s.name for s in c.active_services} == {"Accounting", "Payroll", "Audit"}
+        alloc = {s.template.name: (s.assignee.email if s.assignee else None, s.reviewer.email if s.reviewer else None, s.budget_hours)
+                 for s in ClientService.query.filter_by(client_id=c.id, active=True)}
+        assert alloc["Monthly accounting"] == ("new.trainee@example.com", "thandi.mokoena@example.com", 6)
+        assert alloc["Salaries pay run"] == ("new.trainee@example.com", "thandi.mokoena@example.com", 1.5)  # payroll follows accounting
+        assert alloc["Wages pay run"][0] == "lerato.nkosi@example.com" and alloc["Wages pay run"][2] == 1   # job override
+        assert alloc["Audit"] == ("kabelo.molefe@example.com", "megan.smith@example.com", 40)
+        u = User.query.filter_by(email="new.trainee@example.com").one()
+        assert u.role == "staff" and u.wb_hours_week == 43 and u.division.name == "Accounting"
+        assert Client.query.filter_by(code="IMP002").one().vat_category == ""
+    # importing again updates instead of duplicating
+    clients[1][1] = "Imported Trust (renamed)"
+    a.post("/import/preview", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "file": (_filled_import(tpl, staff, clients, services), "clients.xlsx")})
+    with a.session_transaction() as s:
+        token = s["import_token"]
+    a.post("/import/apply", data={"csrf_token": "tok", "token": token})
+    with app.app_context():
+        assert Client.query.filter_by(code="IMP002").count() == 1
+        assert Client.query.filter_by(code="IMP002").one().name == "Imported Trust (renamed)"
+    # a sheet with mistakes is refused, with row numbers
+    bad_clients = [["BAD1", "Bad Co", "Company", "", "", "", "", "Febtober", "", 20, "Weekly", "", "", "", "", "", "", "", "", "", ""]]
+    bad_services = [["BAD1", "Accounting"], ["BAD1", "VAT submissions only"], ["NOPE", "Audit"],
+                    ["IMP001", "Accounting", None, "nobody@example.com"]]
+    r = a.post("/import/preview", content_type="multipart/form-data", data={
+        "csrf_token": "tok", "file": (_filled_import(tpl, [], bad_clients, bad_services), "bad.xlsx")})
+    html = r.get_data(as_text=True)
+    assert "problem(s) to fix" in html and "Import now" not in html
+    assert "is not a month" in html and "NOPE" in html and "nobody@example.com" in html
+    # only admins can import
+    m = app.test_client(); login(m, "thandi.mokoena@example.com")
+    assert m.get("/import").status_code == 403

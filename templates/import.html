@@ -1,0 +1,65 @@
+{% extends 'base.html' %}
+{% block title %}Import client data{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Import client data</h1>
+  <div class="muted">Load your staff, clients and the services you do for each client from the Excel import sheet.</div></div></div>
+
+<div class="grid g-2" style="margin-bottom:16px">
+  <section class="card">
+    <h2>1. Download the import sheet</h2>
+    <p class="small">It has a Staff, Clients and Services tab with drop-down lists and an example row on each. The drop-downs match the services and jobs set up in PracticeFlow.</p>
+    <a class="btn primary" href="{{ url_for('import_template_download') }}">⬇ Download import sheet (.xlsx)</a>
+  </section>
+  <section class="card">
+    <h2>2. Upload the filled-in sheet</h2>
+    <p class="small">You'll see a preview with any problems per row. Nothing is saved until you click Import.</p>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('import_preview') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="file" name="file" accept=".xlsx,.xlsm" required>
+      <button class="btn">Check the file</button>
+    </form>
+  </section>
+</div>
+
+{% if result %}
+<section class="card" style="margin-bottom:16px">
+  <div class="card-head"><h2>3. Preview{% if filename %} – {{ filename }}{% endif %}</h2>
+    {% if result.ok %}<span class="badge s-completed"><span class="dot"></span>Ready to import</span>{% else %}<span class="badge overdue">⚠ {{ result.errors|length }} problem(s) to fix</span>{% endif %}</div>
+  <div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+    <div class="kpi"><div class="label">Staff</div><div class="value">{{ result.staff|length }}</div><div class="sub">{{ result.counts.staff_new }} new · {{ result.counts.staff_updated }} updated</div></div>
+    <div class="kpi"><div class="label">Clients</div><div class="value">{{ result.clients|length }}</div><div class="sub">{{ result.counts.clients_new }} new · {{ result.counts.clients_updated }} updated</div></div>
+    <div class="kpi"><div class="label">Client services</div><div class="value">{{ result.counts.services }}</div><div class="sub">for {{ result.counts.clients_with_services }} clients ({{ result.counts.service_rows }} rows)</div></div>
+    <div class="kpi {{ 'alert' if result.errors }}"><div class="label">Problems / warnings</div><div class="value">{{ result.errors|length }} / {{ result.warnings|length }}</div><div class="sub">problems must be fixed first</div></div>
+  </div>
+
+  {% if result.errors %}
+  <h3 style="margin-top:12px">Problems – fix these in the sheet and upload it again</h3>
+  <div class="table-wrap"><table><thead><tr><th>Tab</th><th class="right">Row</th><th>Problem</th></tr></thead>
+    <tbody>{% for tab, row, msg in result.errors %}<tr><td>{{ tab }}</td><td class="right num">{{ row or '' }}</td><td>{{ msg }}</td></tr>{% endfor %}</tbody></table></div>
+  {% endif %}
+  {% if result.warnings %}
+  <h3 style="margin-top:12px">Warnings – these will import, but check them</h3>
+  <div class="table-wrap"><table><thead><tr><th>Tab</th><th class="right">Row</th><th>Warning</th></tr></thead>
+    <tbody>{% for tab, row, msg in result.warnings %}<tr><td>{{ tab }}</td><td class="right num">{{ row }}</td><td>{{ msg }}</td></tr>{% endfor %}</tbody></table></div>
+  {% endif %}
+
+  {% if result.clients %}
+  <details style="margin-top:12px"><summary class="small" style="cursor:pointer">Show the clients ({{ result.clients|length }})</summary>
+    <div class="table-wrap" style="max-height:360px"><table><thead><tr><th>Code</th><th>Client</th><th>Year-end</th><th>Deadline</th><th>VAT</th><th>Services</th></tr></thead>
+      <tbody>{% set svc = dict(result.services) %}{% for r, c in result.clients %}<tr><td class="num">{{ c.code }}</td><td>{{ c.name }}</td>
+        <td>{{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][c.year_end_month] }}</td><td>{{ c.deadline_day }}th</td>
+        <td class="small">{{ VAT_SHORT[c.vat_category] }}</td>
+        <td class="small">{{ (svc.get(c.code) or [])|map(attribute='1')|map(attribute='service')|map(attribute='name')|unique|join(', ') }}</td></tr>{% endfor %}</tbody></table></div>
+  </details>
+  {% endif %}
+
+  {% if result.ok %}
+  <form method="post" action="{{ url_for('import_apply') }}" style="margin-top:14px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="token" value="{{ token }}">
+    <button class="btn primary">Import now</button>
+    <span class="help">Clients with an existing code are updated; services already on a client are kept. This month's jobs are created straight away.</span>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

@@ -30,6 +30,19 @@ or `| review` to a review stage. The last stage means the job is done. Only the 
 
 ---
 
+## Importing your client data
+
+Admins can go to **Manage → Import data** to:
+1. **Download the import sheet** (Excel). It has a *Staff*, *Clients* and *Services* tab with drop-down lists, notes on each heading and an example row (row 2 is ignored on import).
+2. **Fill it in:**
+   - **Staff:** one row per person.
+   - **Clients:** one row per client. The client code is unique.
+   - **Services:** one row per service per client, with trainee, manager and budget hours. Leave *Job* empty to cover all of the service's jobs, or add a row with a *Job* to give one job a different trainee or budget.
+3. **Upload it.** You see a preview with counts and every problem listed with its tab and row number. Nothing is saved until you click **Import now**.
+
+Importing again updates clients by code and staff by email; it never removes services.
+Payroll jobs left without a trainee or manager take the client's accounting trainee and manager. This month's jobs are created straight away.
+
 ## Clients and services
 
 Only **managers, partners and admins** can add clients, edit client details or change a client's services. Trainees can only view the clients allocated to them.

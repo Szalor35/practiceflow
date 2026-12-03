@@ -63,6 +63,7 @@
     {% if g.user.is_admin %}
     <a href="{{ url_for('divisions') }}" class="{{ 'active' if ep == 'divisions' }}">{{ icon('div') }} Workflow setup</a>
     <a href="{{ url_for('users') }}" class="{{ 'active' if ep == 'users' }}">{{ icon('users') }} Staff & access</a>
+    <a href="{{ url_for('import_page') }}" class="{{ 'active' if ep.startswith('import') }}">{{ icon('gen') }} Import data</a>
     {% endif %}
     <div class="spacer"></div>
     <div class="me">
