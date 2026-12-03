@@ -106,7 +106,10 @@ def build_checklist(tpl: TaskTemplate, vat_due: bool) -> list[dict]:
         for it in st["items"]:
             if it["vat"] and not vat_due:
                 continue
-            items.append({"item": it["item"], "done": False, "stage": st["name"]})
+            entry = {"item": it["item"], "done": False, "stage": st["name"]}
+            if it.get("optional"):
+                entry["optional"] = True
+            items.append(entry)
     return items
 
 

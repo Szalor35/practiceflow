@@ -113,7 +113,9 @@ def _ensure_services():
     if TaskTemplate.query.count() == 0:
         return  # empty database: `flask seed` sets everything up
     first_time = Service.query.count() == 0
-    if first_time or not TaskTemplate.query.filter_by(name="Salaries pay run").first():
+    from seed import TEMPLATES
+    have = {n for (n,) in db.session.query(TaskTemplate.name)}
+    if first_time or any(t[0] not in have for t in TEMPLATES):
         seed_defaults()  # adds any missing default jobs and links them to the services catalogue
     if first_time:
         backfill_subscriptions()
@@ -798,7 +800,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                                    users=[], counts={}, summary=[], periods=[], period="", overview=False)
         # the main job first (e.g. Monthly accounting before VAT only)
         order = {"salaries": 0, "wages": 1, "monthly": 2, "vat": 3, "months": 4, "ye_offset": 5, "anniversary": 6}
-        templates.sort(key=lambda tp: ("only" in tp.name.lower(), order.get(tp.frequency, 9), tp.name))
+        in_use = {tid for (tid,) in db.session.query(ClientService.template_id).filter(ClientService.active.is_(True))}
+        templates.sort(key=lambda tp: (tp.id not in in_use, "only" in tp.name.lower(), order.get(tp.frequency, 9), tp.name))
         tpl = next((tp for tp in templates if str(tp.id) == request.args.get("t")), templates[0])
         show = request.args.get("show", "open")
         period = request.args.get("period", "")

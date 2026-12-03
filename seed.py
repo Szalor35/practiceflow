@@ -74,6 +74,97 @@ EMP501_STAGES = (
     "Certificates issued to employees\n"
     "Complete")
 
+# Annual engagements: trainee prepares -> manager review loop -> partner final review -> client approval
+AUDIT_STAGES = (
+    "Engagement setup\n"
+    "  - Engagement letter on file\n"
+    "  - Complete assignment budget\n"
+    "  - PI score calculation\n"
+    "  - Working papers opened\n"
+    "Client information | client\n"
+    "  - Request list compiled and sent\n"
+    "  - Client information received\n"
+    "Fieldwork\n"
+    "  - Audit planning completed\n"
+    "  - Working papers completed\n"
+    "  - Draft AFS completed\n"
+    "Manager review | review\n"
+    "Partner review | partner\n"
+    "Client approval | client\n"
+    "  - Finalisation pack sent\n"
+    "  - Client approval received\n"
+    "  - Signed AFS received\n"
+    "  - Signed versions saved\n"
+    "Finalisation\n"
+    "  - Finalisation section\n"
+    "  - Draftworx backup\n"
+    "  - Export TB\n"
+    "  - Export journals\n"
+    "  - Export XBRL (if applicable)\n"
+    "  - Transfer to ProfTax\n"
+    "  - Sage journals\n"
+    "  - Invoice client\n"
+    "  - Google Form\n"
+    "Complete")
+
+COMPILATION_STAGES = (
+    "Engagement setup\n"
+    "  - Engagement letter on file\n"
+    "  - Complete assignment budget\n"
+    "  - PI score calculation\n"
+    "  - Working papers saved (copy and save from template)\n"
+    "Client information | client\n"
+    "  - Capture bank statement (if applicable)\n"
+    "  - Request list compiled and sent\n"
+    "  - Client information received\n"
+    "Fieldwork\n"
+    "  - Working papers completed\n"
+    "  - Draft AFS completed\n"
+    "Manager review | review\n"
+    "Partner review | partner\n"
+    "Client approval | client\n"
+    "  - Finalisation pack sent\n"
+    "  - Client approval received\n"
+    "  - Signed AFS received\n"
+    "  - Signed versions saved\n"
+    "Finalisation\n"
+    "  - Finalisation section and import working papers\n"
+    "  - Draftworx backup\n"
+    "  - Export TB\n"
+    "  - Export journals\n"
+    "  - Transfer to ProfTax\n"
+    "  - Sage journals\n"
+    "  - Invoice client\n"
+    "  - Google Form\n"
+    "Complete")
+
+BODY_CORPORATE_STAGES = (
+    "In progress\n"
+    "  - Engagement letter on file\n"
+    "  - Representation letter completed\n"
+    "  - Complete assignment budget\n"
+    "  - PI score calculation (only for NPC and HOA) | optional\n"
+    "  - Working papers completed\n"
+    "  - Draft financials\n"
+    "  - Request list compiled\n"
+    "Manager review | review\n"
+    "Queries cleared | client\n"
+    "  - Query list cleared\n"
+    "  - Queries cleared - sent for final review\n"
+    "Partner review | partner\n"
+    "Client approval | client\n"
+    "  - Finalisation pack sent\n"
+    "  - Client approval received\n"
+    "  - Signed AFS received\n"
+    "  - Signed versions saved\n"
+    "  - Google form\n"
+    "Finalisation\n"
+    "  - Backup Draftworx\n"
+    "  - Export TB\n"
+    "  - Export journals\n"
+    "  - Invoice client\n"
+    "Complete")
+
 # name, description, board type
 DIVISIONS = [
     ("Accounting", "Monthly bookkeeping, reconciliations, management accounts and VAT201", "pipeline"),
@@ -150,6 +241,10 @@ TEMPLATES = [
      "Payment confirmed\n"
      "  - Payment confirmed on the SARS statement of account\n"
      "Complete"),
+    # ---- Annual Financials: Audit engagement - opens the month after year-end, due 6 months after year-end
+    ("Audit", "Annual Financials", "ye_offset", "1", 28, 5, True, "", AUDIT_STAGES),
+    ("Compilation", "Annual Financials", "ye_offset", "1", 28, 5, True, "", COMPILATION_STAGES),
+    ("Body corporate", "Annual Financials", "ye_offset", "1", 28, 5, True, "", BODY_CORPORATE_STAGES),
     # ---- Annual Financials (pipeline) - opens the month after year-end, due 6 months after year-end
     ("Annual financial statements", "Annual Financials", "ye_offset", "1", 28, 5, True, "",
      "Year-end info requested | client\nInfo received\nTrial balance finalised\nAFS drafted\nManager review | review\n"
@@ -179,7 +274,10 @@ SERVICES = [
       "EMP501 annual reconciliation"]),
     ("EMP submissions only", "Client runs their own payroll – we submit EMP201 monthly and the EMP501 reconciliations",
      "payroll", ["EMP201 submission (EMP only)", "EMP501 interim reconciliation", "EMP501 annual reconciliation"]),
-    ("Annual Financials", "Annual financial statements", "", ["Annual financial statements"]),
+    ("Annual Financials", "Annual financial statements", "afs", ["Annual financial statements"]),
+    ("Audit", "Annual audit of the financial statements", "afs", ["Audit"]),
+    ("Compilation", "Compilation of the annual financial statements", "afs", ["Compilation"]),
+    ("Body corporate", "Annual financial statements for a body corporate / HOA / NPC", "afs", ["Body corporate"]),
     ("Tax", "Income tax returns and provisional tax", "", ["Income tax return (ITR14 / ITR12)", "Provisional tax (IRP6)"]),
     ("Secretarial", "CIPC annual returns and beneficial ownership", "", ["CIPC annual return"]),
 ]
@@ -192,6 +290,8 @@ def seed_services():
         if not sv:
             sv = Service(name=name, description=desc, exclusive_group=group, sort_order=i)
             db.session.add(sv)
+        elif group and not sv.exclusive_group:
+            sv.exclusive_group = group  # e.g. annual engagements became one-per-client
         for job in jobs:
             tpl = TaskTemplate.query.filter_by(name=job).first()
             if tpl and tpl not in sv.templates:
@@ -353,7 +453,7 @@ def seed_demo(today):
                 c.wages_frequency, c.wages_weekday = "weekly", 4
             elif i in (6, 13):
                 c.wages_frequency, c.wages_weekday, c.wages_anchor = "biweekly", 4, date(2026, 1, 9)
-        wanted = [books, payroll, "Annual Financials", "Tax", "Secretarial"]
+        wanted = [books, payroll, ["Audit", "Compilation", "Compilation", "Body corporate"][i % 4], "Tax", "Secretarial"]
         added = set()
         acc_trainee = rnd.choice(by_div["Accounting"]["staff"])
         acc_manager = by_div["Accounting"]["manager"]

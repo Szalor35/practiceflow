@@ -16,7 +16,7 @@
     <label class="field full">Checklist <span class="help">One step per line. Each task gets its own copy to tick off.</span><textarea name="checklist" rows="6">{{ tpl.checklist or '' }}</textarea></label>
     <label class="field full">Workflow stages <span class="help">For annual work tracked as a pipeline (AFS, tax returns, CIPC). One stage per line, in order; the last stage means done.
       After a stage name add <code>| client</code> (waiting on client), <code>| review</code> (manager approves or sends back with review notes), <code>| partner</code> (partner approves or sends back) or <code>| vat</code> (only in the client's VAT months).
-      Indented lines starting with <code>-</code> are that stage's checklist and must be ticked before the stage can be completed (end an item with <code>| vat</code> for VAT months only). Leave empty for normal monthly tasks.</span>
+      Indented lines starting with <code>-</code> are that stage's checklist and must be ticked before the stage can be completed (end an item with <code>| vat</code> for VAT months only, or <code>| optional</code> if it doesn't have to be ticked – items containing “(if applicable)” are optional automatically). Leave empty for normal monthly tasks.</span>
       <textarea name="stages" rows="14" style="font-family:ui-monospace,Menlo,monospace;font-size:13px" placeholder="Info requested | client&#10;Info received&#10;Drafted&#10;Manager review | review&#10;Signed">{{ tpl.stages or '' }}</textarea></label>
     <fieldset class="full" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px">
       <legend class="small" style="font-weight:600;color:var(--text-2);padding:0 4px">Part of which services?</legend>

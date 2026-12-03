@@ -61,7 +61,10 @@ def parse_stages(text: str | None) -> list[dict]:
         stripped = raw.strip()
         if stripped.startswith("-") and out:
             item, _, flag = stripped.lstrip("-").partition("|")
-            out[-1]["items"].append({"item": item.strip(), "vat": flag.strip().lower() == "vat"})
+            flags = {f.strip().lower() for f in flag.split(",")}
+            text = item.strip()
+            out[-1]["items"].append({"item": text, "vat": "vat" in flags,
+                                     "optional": "optional" in flags or "(if applicable)" in text.lower()})
             continue
         name, _, kind = stripped.partition("|")
         kind = kind.strip().lower()
@@ -533,7 +536,8 @@ class Task(db.Model):
         return [(i, c) for i, c in enumerate(self.checklist) if c.get("stage") == stage_name]
 
     def stage_checklist_open(self, stage_name: str) -> int:
-        return sum(1 for _, c in self.stage_checklist(stage_name) if not c.get("done"))
+        """Required items still to tick (optional / 'if applicable' items don't block the stage)."""
+        return sum(1 for _, c in self.stage_checklist(stage_name) if not c.get("done") and not c.get("optional"))
 
     def can_work_on_stage(self, user, idx: int) -> bool:
         """Comment on / tick a stage. Managers and partners: every stage. Trainees: only the trainee

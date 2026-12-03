@@ -115,7 +115,7 @@
             <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist">
               {{ hidden_inputs }}<input type="hidden" name="scope" value="{{ s.name }}">
               {% set may_tick = task.can_work_on_stage(g.user, i) and not task.is_done %}
-              {% for idx, c in items %}<label><input type="checkbox" name="done" value="{{ idx }}" {{ 'checked' if c.done }} {{ 'disabled' if not may_tick }}><span>{{ c.item }}</span></label>{% endfor %}
+              {% for idx, c in items %}<label><input type="checkbox" name="done" value="{{ idx }}" {{ 'checked' if c.done }} {{ 'disabled' if not may_tick }}><span>{{ c.item }}{% if c.optional and '(if applicable)' not in c.item|lower %} <span class="tag">optional</span>{% endif %}</span></label>{% endfor %}
               {% if may_tick %}<button class="btn sm">Save checklist</button>{% endif %}
             </form>
             {% endif %}

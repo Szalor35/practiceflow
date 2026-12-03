@@ -315,7 +315,8 @@ def test_workflow_pages(app):
         divs = {d.name: d.id for d in Division.query.all()}
     assert set(divs) == {"Accounting", "Payroll", "Annual Financials", "Taxation", "Secretarial"}
     r = c.get(f"/workflows/{divs['Annual Financials']}")
-    assert r.status_code == 200 and "Year-end info requested" in r.get_data(as_text=True)
+    html = r.get_data(as_text=True)
+    assert r.status_code == 200 and all(n in html for n in ("Audit", "Compilation", "Body corporate"))
     r = c.get(f"/workflows/{divs['Taxation']}")
     html = r.get_data(as_text=True)
     assert "Provisional tax (IRP6)" in html and "Income tax return" in html
@@ -673,3 +674,103 @@ def test_evidence_when_clearing_review_note(app):
         assert db.session.get(ReviewNote, nid).cleared_at
         a = Attachment.query.filter_by(task_id=tid, filename="recon.png").one()
         assert a.update.comment.startswith("Evidence for review note")
+
+
+def test_audit_engagement(app):
+    """Audit: trainee stages with checklists, manager loop, partner final review, client approval, finalisation."""
+    from models import Client, ClientService, Service, User
+    from services import generate_tasks_for_period
+    with app.app_context():
+        audit = Service.query.filter_by(name="Audit").one()
+        afs = Service.query.filter_by(name="Annual Financials").one()
+        assert audit.exclusive_group == afs.exclusive_group == "afs"
+        tpl = audit.templates[0]
+        names = [s["name"] for s in tpl.stage_defs]
+        assert names == ["Engagement setup", "Client information", "Fieldwork", "Manager review", "Partner review",
+                         "Client approval", "Finalisation", "Complete"]
+        kinds = {s["name"]: s["kind"] for s in tpl.stage_defs}
+        assert kinds["Manager review"] == "review" and kinds["Partner review"] == "partner"
+        fin = next(s for s in tpl.stage_defs if s["name"] == "Finalisation")
+        assert len(fin["items"]) == 9 and [i["optional"] for i in fin["items"]].count(True) == 1   # XBRL
+        kabelo = User.query.filter_by(email="kabelo.molefe@example.com").first().id
+        megan = User.query.filter_by(email="megan.smith@example.com").first().id
+        riaan = User.query.filter_by(email="riaan.venter@example.com").first().id
+        cl = Client(name="Audit Co", code="AUDCO", year_end_month=2, deadline_day=25, partner_id=riaan, active=True)
+        db.session.add(cl); db.session.commit()
+        cid, sid, aid, fid, tid_tpl = cl.id, audit.id, afs.id, afs.templates[0].id, tpl.id
+    m = app.test_client(); login(m, "megan.smith@example.com")
+    # can't have Audit and the general AFS engagement on one client
+    m.post(f"/clients/{cid}/services", data={"csrf_token": "tok", f"service_{sid}": "on", f"service_{aid}": "on"})
+    with app.app_context():
+        assert not ClientService.query.filter_by(client_id=cid).count()
+    m.post(f"/clients/{cid}/services", data={"csrf_token": "tok", f"service_{sid}": "on",
+                                             f"assignee_{sid}_{tid_tpl}": kabelo, f"reviewer_{sid}_{tid_tpl}": megan})
+    with app.app_context():
+        cs = ClientService.query.filter_by(client_id=cid, active=True).one()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])        # Feb year-end -> opens March
+        t = Task.query.filter_by(client_id=cid, period="2027-03").one()
+        assert t.title == "Audit" and t.due_date.isoformat() == "2027-08-28" and t.partner_id == riaan
+        tid = t.id
+    k = app.test_client(); login(k, "kabelo.molefe@example.com")
+    p = app.test_client(); login(p, "riaan.venter@example.com")
+    act = lambda c, **d: c.post(f"/tasks/{tid}/action", data=dict(d, csrf_token="tok"))
+    def tick_all(stage, skip_optional=False):
+        with app.app_context():
+            t = db.session.get(Task, tid)
+            items = t.checklist
+            for c_ in items:
+                if c_.get("stage") == stage and not (skip_optional and c_.get("optional")):
+                    c_["done"] = True
+            t.checklist = items; db.session.commit()
+    def stage():
+        with app.app_context():
+            return db.session.get(Task, tid).stage
+    act(k, action="start")
+    for st in ("Engagement setup", "Client information", "Fieldwork"):
+        tick_all(st); act(k, action="complete")
+    assert stage() == "Manager review"
+    act(m, action="send_back", notes="Going concern assessment missing")
+    with app.app_context():
+        nid = db.session.get(Task, tid).open_review_notes[0].id
+    act(k, action="clear_note", note_id=nid, comment="Added"); act(k, action="resubmit")
+    act(m, action="approve")
+    assert stage() == "Partner review"
+    act(m, action="approve")                       # the manager can't do the partner's final review
+    assert stage() == "Partner review"
+    act(p, action="send_back", notes="Update subsequent events note")
+    with app.app_context():
+        nid = db.session.get(Task, tid).open_review_notes[0].id
+    act(k, action="clear_note", note_id=nid, comment="Done"); act(k, action="resubmit")
+    act(p, action="approve")
+    assert stage() == "Client approval"
+    tick_all("Client approval"); act(k, action="complete", comment="Signed AFS received")
+    tick_all("Finalisation", skip_optional=True)   # XBRL not applicable - doesn't block
+    act(k, action="complete")
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        assert t.stage == "Complete" and t.status == "completed"
+
+
+def test_compilation_engagement():
+    from seed import COMPILATION_STAGES
+    from models import parse_stages
+    st = parse_stages(COMPILATION_STAGES)
+    by = {s["name"]: s for s in st}
+    assert [s["name"] for s in st] == ["Engagement setup", "Client information", "Fieldwork", "Manager review",
+                                       "Partner review", "Client approval", "Finalisation", "Complete"]
+    assert [i["optional"] for i in by["Client information"]["items"]] == [True, False, False]  # bank statement
+    assert len(by["Fieldwork"]["items"]) == 2 and len(by["Finalisation"]["items"]) == 8
+    assert not any("XBRL" in i["item"] for i in by["Finalisation"]["items"])
+
+
+def test_body_corporate_engagement():
+    from seed import BODY_CORPORATE_STAGES
+    from models import parse_stages
+    st = parse_stages(BODY_CORPORATE_STAGES)
+    assert [s["name"] for s in st] == ["In progress", "Manager review", "Queries cleared", "Partner review",
+                                       "Client approval", "Finalisation", "Complete"]
+    by = {s["name"]: s for s in st}
+    assert by["Queries cleared"]["kind"] == "client" and by["Partner review"]["kind"] == "partner"
+    pi = next(i for i in by["In progress"]["items"] if i["item"].startswith("PI score"))
+    assert pi["optional"] and sum(i["optional"] for i in by["In progress"]["items"]) == 1
+    assert len(by["Client approval"]["items"]) == 5 and len(by["Finalisation"]["items"]) == 4
