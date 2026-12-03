@@ -217,6 +217,26 @@ def view_scope(user: User | None) -> str:
     return getattr(user, "view_scope", None) or default_scope(user)
 
 
+def involved_tasks(user: User):
+    """Open jobs the user is involved in (as trainee, reviewer, partner or the client's partner) - ignores the
+    'Showing' choice, because your own plate is always yours."""
+    my_clients = db.session.query(Client.id).filter(Client.partner_id == user.id)
+    return Task.query.filter(Task.status.in_(OPEN_STATUSES),
+                             db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id,
+                                    Task.partner_id == user.id, Task.client_id.in_(my_clients)))
+
+
+def my_plate(user: User, tasks=None):
+    """(on my plate now, waiting on the client for jobs I run). Only jobs where *this* person takes the next
+    step: a manager sees a job once it reaches manager review, a partner once it reaches partner review."""
+    if tasks is None:
+        tasks = involved_tasks(user).all()
+    now = [t for t in tasks if t.on_plate(user)]
+    waiting = [t for t in tasks if t.next_actor == "Client" and t.assignee_id == user.id]
+    key = lambda t: (t.due_date is None, t.due_date or date.max, t.client.name if t.client else t.title)
+    return sorted(now, key=key), sorted(waiting, key=key)
+
+
 def scope_tasks(q, user: User | None):
     """Restrict a Task query to what `user` may see / chose to see.
     Trainees: only work allocated to them. Managers/partners: 'mine' = their clients and jobs,

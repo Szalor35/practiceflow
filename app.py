@@ -74,6 +74,8 @@ from models import (
     utcnow,
 )
 from services import (
+    involved_tasks,
+    my_plate,
     available_periods,
     can_edit_task,
     can_manage_task,
@@ -707,15 +709,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             period = current_period()
         division_id = int_or_none(request.args.get("division"))
         data = dashboard_data(period, today(), division_id, g.user)
-        my_tasks = (
-            Task.query.filter(Task.assignee_id == g.user.id, Task.status.in_(OPEN_STATUSES))
-            .order_by(Task.due_date.is_(None), Task.due_date)
-            .limit(8)
-            .all()
-        )
-        to_review = (
-            Task.query.filter(Task.reviewer_id == g.user.id, Task.status == "review").order_by(Task.due_date).all()
-        )
+        plate, _ = my_plate(g.user)
+        my_tasks = [t for t in plate if t.next_actor == "Trainee"][:8]
+        to_review = [t for t in plate if t.next_actor in ("Manager", "Partner")]
         return render_template(
             "dashboard.html",
             period=period,
@@ -733,7 +729,14 @@ def create_app(test_config: dict | None = None) -> Flask:
     # ------------------------------------------------------------------ tasks
     def filtered_tasks():
         a = request.args
-        q = scope_tasks(Task.query.outerjoin(Client), g.user)
+        if a.get("assignee") == "me":
+            # My work: everything I'm involved in (narrowed to what's on my plate in the view), whatever 'Showing' is
+            my_clients = db.session.query(Client.id).filter(Client.partner_id == g.user.id)
+            q = Task.query.outerjoin(Client).filter(or_(
+                Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id, Task.partner_id == g.user.id,
+                Task.client_id.in_(my_clients)))
+        else:
+            q = scope_tasks(Task.query.outerjoin(Client), g.user)
         period = a.get("period", "")
         if period == "" and not any(a.get(k) for k in ("overdue", "q", "client")):
             period = current_period()
@@ -747,11 +750,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             q = q.filter(Task.status.in_(DONE_STATUSES))
         elif a.get("status") in STATUS_LABELS:
             q = q.filter(Task.status == a["status"])
-        if a.get("assignee") == "me":
-            q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id))
-        elif a.get("assignee") == "none":
+        if a.get("assignee") == "none":
             q = q.filter(Task.assignee_id.is_(None))
-        elif a.get("assignee"):
+        elif a.get("assignee") and a["assignee"] != "me":
             q = q.filter(Task.assignee_id == int_or_none(a["assignee"]))
         if a.get("client"):
             q = q.filter(Task.client_id == int_or_none(a["client"]))
@@ -774,10 +775,18 @@ def create_app(test_config: dict | None = None) -> Flask:
     def tasks():
         ensure_period_generated(current_period())
         q, period = filtered_tasks()
-        items = q.limit(1000).all()
+        waiting = []
+        plate = request.args.get("assignee") == "me" and request.args.get("status") != "done"
+        if plate:
+            # My work: only jobs where I take the next step; jobs I run that wait on the client listed separately
+            items, waiting = my_plate(g.user, q.filter(Task.status.in_(OPEN_STATUSES)).all())
+        else:
+            items = q.limit(1000).all()
         return render_template(
             "tasks.html",
             tasks=items,
+            waiting=waiting,
+            plate=plate,
             period=period,
             periods=available_periods(today()),
             divisions=nav_workflows(),
@@ -795,7 +804,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         w.writerow(["ID", "Period", "Client", "Client code", "Task", "Division", "Assignee", "Reviewer",
                     "Status", "Priority", "Due date", "Overdue", "Completed at", "Completed by"])
         t0 = today()
-        for t in q.all():
+        rows = q.all()
+        if request.args.get("assignee") == "me" and request.args.get("status") != "done":
+            rows = my_plate(g.user, [t for t in rows if t.status in OPEN_STATUSES])[0]
+        for t in rows:
             w.writerow([
                 t.id, t.period, t.client.name if t.client else "", t.client.code if t.client else "",
                 t.title, t.division.name, t.assignee.display_name if t.assignee else "",

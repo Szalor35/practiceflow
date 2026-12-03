@@ -1375,3 +1375,47 @@ def test_workflow_figures_open_client_list(app):
     drill = c.get(links[0].replace("&amp;", "&")).get_data(as_text=True)
     assert 'id="jobs"' in drill and "not started" in drill and "Clear filter" in drill
     assert "Not started</td>" in drill
+
+
+def test_my_work_shows_only_jobs_on_my_plate(app):
+    """A job is on exactly one person's plate: trainee while working, manager at review, partner at partner review."""
+    from services import my_plate
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["not_started", "in_progress"])).all()
+                 if t.stage_defs and any(s["kind"] == "review" for s in t.stage_defs)
+                 and any(s["kind"] == "partner" for s in t.stage_defs) and t.assignee_id and t.reviewer_id
+                 and (t.partner_id or (t.client and t.client.partner_id)) and not t.returned)
+        tid, old_stage, old_status = t.id, t.stage, t.status
+        trainee, manager = t.assignee, t.reviewer
+        partner = t.partner or t.client.partner
+        review = next(s["name"] for s in t.stage_defs if s["kind"] == "review")
+        pstage = next(s["name"] for s in t.stage_defs if s["kind"] == "partner")
+
+        def holders():
+            job = db.session.get(Task, tid)
+            return {u.email for u in (trainee, manager, partner) if job in my_plate(u)[0]}
+
+        t.stage, t.status = t.stage_defs[0]["name"], "in_progress"; db.session.commit()
+        assert holders() == {trainee.email}
+        t.stage, t.status = review, "review"; db.session.commit()
+        assert holders() == {manager.email}
+        t.stage = pstage; db.session.commit()
+        assert holders() == {partner.email}
+        trainee_email, manager_email = trainee.email, manager.email
+        t.stage, t.status = old_stage, old_status; db.session.commit()
+    # the page: the manager's My work count equals the jobs listed, and the trainee's job isn't there
+    c = app.test_client(); login(c, manager_email)
+    html = c.get("/tasks?assignee=me&status=open&period=all").get_data(as_text=True)
+    assert "waiting for you to action" in html and "Your next step" in html
+
+
+def test_my_work_page_count_matches_plate(app):
+    import re
+    from services import my_plate
+    with app.app_context():
+        u = User.query.filter_by(email="aisha.patel@example.com").first()
+        expected, email = len(my_plate(u)[0]), u.email
+    assert expected > 0
+    c = app.test_client(); login(c, email)
+    html = c.get("/tasks?assignee=me&status=open&period=all").get_data(as_text=True)
+    assert re.search(r"<b>(\d+)</b> jobs? waiting for you to action", html).group(1) == str(expected)

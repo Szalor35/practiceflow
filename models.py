@@ -584,6 +584,42 @@ class Task(db.Model):
             return "Trainee"
         return STAGE_ACTOR.get(st["kind"], "Trainee")
 
+    @property
+    def next_actor(self) -> str:
+        """Who takes the next step: Trainee / Manager / Partner / Client ('' when done). Jobs without stages
+        follow their status (In review -> manager, Awaiting client -> client)."""
+        if self.is_done:
+            return ""
+        if not self.stage_defs:
+            return {"review": "Manager", "awaiting_client": "Client"}.get(self.status, "Trainee")
+        return self.action_by
+
+    @property
+    def next_person_id(self):
+        """The one person whose plate the job is on right now (None while waiting on the client)."""
+        actor = self.next_actor
+        client_partner = self.client.partner_id if self.client else None
+        if actor == "Trainee":
+            return self.assignee_id
+        if actor == "Manager":
+            return self.reviewer_id or self.partner_id or client_partner
+        if actor == "Partner":
+            return self.partner_id or client_partner
+        return None
+
+    def on_plate(self, user) -> bool:
+        return user is not None and self.next_person_id == user.id
+
+    @property
+    def next_step(self) -> str:
+        """Short description of the next step, e.g. 'Manager review' or 'Capturing & reconciliations'."""
+        st = self.current_stage
+        if self.returned:
+            return "Clear review notes"
+        if st is None:
+            return {"Manager": "Review", "Client": "Waiting on client"}.get(self.next_actor, "Start")
+        return st["name"]
+
     def stage_checklist(self, stage_name: str):
         return [(i, c) for i, c in enumerate(self.checklist) if c.get("stage") == stage_name]
 
