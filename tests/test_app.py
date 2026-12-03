@@ -1138,3 +1138,16 @@ def test_branding(app):
     a.post("/branding", data={"csrf_token": "tok", "action": "reset"})
     with app.app_context():
         assert not Setting.query.filter(Setting.key.like("brand_%")).count()
+
+
+def test_oauth_error_messages(app):
+    from unittest import mock
+    from authlib.integrations.base_client.errors import MismatchingStateError, OAuthError
+    c = app.test_client()
+    cases = [(MismatchingStateError(), "mismatching_state"),
+             (OAuthError(error="invalid_client", description="Unauthorized"), "invalid_client"),
+             (OAuthError(error="invalid_grant"), "invalid_grant")]
+    for exc, expect in cases:
+        with mock.patch("authlib.integrations.flask_client.apps.FlaskOAuth2App.authorize_access_token", side_effect=exc):
+            r = c.get("/auth/callback", follow_redirects=True)
+        assert expect in r.get_data(as_text=True)

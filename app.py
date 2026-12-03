@@ -492,14 +492,33 @@ def create_app(test_config: dict | None = None) -> Flask:
             kwargs["hd"] = app.config["ALLOWED_DOMAINS"][0]
         return oauth.google.authorize_redirect(redirect_uri, **kwargs)
 
+    def oauth_error_message(exc) -> str:
+        """Plain-language reason for a failed Google sign-in (no secrets are shown)."""
+        code = (getattr(exc, "error", "") or "").lower()
+        text = f"{code} {exc}".lower()
+        if "mismatching_state" in text or "state" in code:
+            return ("Google sign-in failed: the sign-in session was lost (mismatching_state). Close other AddFlo tabs, "
+                    "allow cookies for this site and try again.")
+        if "invalid_client" in text or "unauthorized_client" in text:
+            return ("Google sign-in failed: Google rejected the app's client ID or secret (invalid_client). An admin "
+                    "needs to re-enter the OAuth client secret in the setup script.")
+        if "redirect_uri_mismatch" in text:
+            return ("Google sign-in failed: the redirect URI isn't registered on the OAuth client "
+                    "(redirect_uri_mismatch). Add this site's /auth/callback address in Google Cloud Console.")
+        if "invalid_grant" in text:
+            return "Google sign-in failed: the sign-in code expired (invalid_grant). Please try again."
+        if "access_denied" in text:
+            return "Google sign-in was cancelled."
+        return f"Google sign-in failed ({code or type(exc).__name__}). Please try again; if it keeps failing, tell an admin."
+
     @app.route("/auth/callback")
     def auth_callback():
         nxt = session.get("next")
         try:
             token = oauth.google.authorize_access_token()
         except Exception as exc:  # noqa: BLE001 - surface any OAuth failure to the user
-            app.logger.warning("Google sign-in failed: %s", exc)
-            flash("Google sign-in failed. Please try again.", "error")
+            app.logger.warning("Google sign-in failed: %s: %s", type(exc).__name__, exc)
+            flash(oauth_error_message(exc), "error")
             return redirect(url_for("login"))
         info = token.get("userinfo") or {}
         email = (info.get("email") or "").lower()
