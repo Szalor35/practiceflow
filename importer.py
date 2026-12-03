@@ -201,7 +201,7 @@ def parse(path, allowed_domains=()) -> ImportResult:
             continue
         partner = _s(row["Responsible partner (email)"]).lower()
         if partner and partner not in known_people:
-            res.err("Clients", r, f"Partner {partner} isn't on the Staff tab or in PracticeFlow.")
+            res.err("Clients", r, f"Partner {partner} isn't on the Staff tab or in AddFlo.")
             continue
         if partner and role_of.get(partner) not in ("partner", "admin"):
             res.warn("Clients", r, f"{partner} isn't a Partner – they can still be set, but only a partner signs off the partner review.")
@@ -236,7 +236,7 @@ def parse(path, allowed_domains=()) -> ImportResult:
             res.err("Services", r, "Client code and service are required.")
             continue
         if code not in known_codes:
-            res.err("Services", r, f"Client code {code} isn't on the Clients tab or in PracticeFlow.")
+            res.err("Services", r, f"Client code {code} isn't on the Clients tab or in AddFlo.")
             continue
         sv = services.get(sname.lower())
         if not sv:
@@ -252,7 +252,7 @@ def parse(path, allowed_domains=()) -> ImportResult:
         trainee, manager = _s(row["Trainee (email)"]).lower(), _s(row["Manager (email)"]).lower()
         for who, label in ((trainee, "Trainee"), (manager, "Manager")):
             if who and who not in known_people:
-                res.err("Services", r, f"{label} {who} isn't on the Staff tab or in PracticeFlow.")
+                res.err("Services", r, f"{label} {who} isn't on the Staff tab or in AddFlo.")
                 break
         else:
             try:

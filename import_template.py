@@ -1,5 +1,5 @@
 """Builds the client-data import workbook (Excel) from the app's own catalogue, so the drop-downs always
-match the services, jobs and departments configured in PracticeFlow."""
+match the services, jobs and departments configured in the app."""
 from __future__ import annotations
 
 import io
@@ -60,7 +60,7 @@ CLIENT_COLS = [
     ("Notes", 30, False, None),
 ]
 SERVICE_COLS = [
-    ("Client code", 12, True, "Must match a code on the Clients tab (or a client already in PracticeFlow)."),
+    ("Client code", 12, True, "Must match a code on the Clients tab (or a client already in AddFlo)."),
     ("Service", 26, True, "One row per service the client gets."),
     ("Job (optional)", 32, False, "Leave empty to apply the row to every job in the service. Fill in a job to set a different trainee / budget for just that job."),
     ("Trainee (email)", 30, False, "Who does the work. For Payroll, leave empty to use the client's accounting trainee."),
@@ -86,7 +86,7 @@ def _sheet(wb, title, cols, example, rows=500):
         c.alignment = Alignment(wrap_text=True, vertical="center")
         c.border = Border(bottom=THIN)
         if note:
-            c.comment = Comment(note, "PracticeFlow")
+            c.comment = Comment(note, "AddFlo")
         ws.column_dimensions[get_column_letter(i)].width = width
     ws.row_dimensions[1].height = 42
     for i, v in enumerate(example, 1):
@@ -108,20 +108,20 @@ def _list_validation(ws, col_letter, list_range, rows=500, allow_blank=True):
     ws.add_data_validation(dv)
 
 
-def build_template(services, departments) -> bytes:
+def build_template(services, departments, app_name: str = "AddFlo") -> bytes:
     """services: list of (service name, [job names]); departments: list of names."""
     wb = Workbook()
     readme = wb.active
     readme.title = "Read me"
     lines = [
-        ("PracticeFlow – client data import", Font(name="Arial", size=14, bold=True)),
+        (f"{app_name} – client data import", Font(name="Arial", size=14, bold=True)),
         ("", None),
         ("How to fill it in", Font(name="Arial", size=11, bold=True)),
         ("1. Staff tab – one row per person (trainees, managers, partners). Email is their Google work email.", None),
         ("2. Clients tab – one row per client. Client code must be unique; importing again with the same code updates that client.", None),
         ("3. Services tab – one row per service per client (Accounting, Payroll, Audit, Tax …) with the trainee, manager and budget hours.", None),
         ("   Leave 'Job' empty to apply the row to every job in the service; add an extra row with a Job to give one job a different trainee or budget.", None),
-        ("4. Upload the file on PracticeFlow → Manage → Import. You see a preview with any problems per row before anything is saved.", None),
+        (f"4. Upload the file in {app_name} → Manage → Import data. You see a preview with any problems per row before anything is saved.", None),
         ("", None),
         ("Which cells to fill in", Font(name="Arial", size=11, bold=True)),
         ("• Yellow cells are for you to fill in. Columns with a blue heading and * are required.", None),
@@ -133,7 +133,7 @@ def build_template(services, departments) -> bytes:
         ("• Accounting and 'VAT submissions only' can't both be selected; neither can Payroll and 'EMP submissions only'.", None),
         ("• Payroll needs 'monthly salaries' and/or 'wages' on the Clients tab.", None),
         ("• Months can be typed as names (February) or numbers (2). Dates as yyyy-mm-dd.", None),
-        ("• Services already on a client in PracticeFlow are kept; the import adds or updates, it doesn't remove.", None),
+        (f"• Services already on a client in {app_name} are kept; the import adds or updates, it doesn't remove.", None),
     ]
     for i, (text, font) in enumerate(lines, 1):
         c = readme.cell(row=i, column=1, value=text)

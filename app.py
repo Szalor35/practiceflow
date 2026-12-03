@@ -1,4 +1,4 @@
-"""PracticeFlow - monthly workflow tracker for accounting, tax and financial statement teams."""
+"""AddFlo - monthly workflow tracker for accounting, payroll, annual financials and tax teams."""
 from __future__ import annotations
 
 import csv
@@ -1785,9 +1785,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         services = [(s.name, [t.name for t in s.templates if t.active])
                     for s in Service.query.filter_by(active=True).order_by(Service.sort_order, Service.name)]
         departments = [d.name for d in Division.query.filter_by(active=True).order_by(Division.sort_order)]
-        data = build_template(services, departments)
+        data = build_template(services, departments, brand()["name"])
+        fname = f'{brand()["name"]} client import.xlsx'.replace('"', "")
         return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": 'attachment; filename="PracticeFlow client import.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
     @app.route("/import/preview", methods=["POST"])
     @admin_required
