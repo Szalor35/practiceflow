@@ -1357,3 +1357,21 @@ def test_clients_filter_by_entity_type(app):
     with app.app_context():
         Client.query.filter(Client.code.in_(["ZZT1", "ZZC1"])).delete(synchronize_session=False)
         db.session.commit()
+
+
+def test_workflow_figures_open_client_list(app):
+    import re
+    c = app.test_client(); login(c, "thandi.mokoena@example.com")
+    with app.app_context():
+        from models import Division
+        d = Division.query.filter_by(name="Accounting").first()
+        did = d.id
+    html = c.get(f"/workflows/{did}", follow_redirects=False)
+    if html.status_code == 302:
+        html = c.get(html.headers["Location"])
+    page = html.get_data(as_text=True)
+    links = re.findall(r'href="([^"]*state=not_started[^"]*)"', page)
+    assert links, "Not started figures should be links"
+    drill = c.get(links[0].replace("&amp;", "&")).get_data(as_text=True)
+    assert 'id="jobs"' in drill and "not started" in drill and "Clear filter" in drill
+    assert "Not started</td>" in drill

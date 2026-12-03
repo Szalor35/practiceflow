@@ -1039,9 +1039,12 @@ def create_app(test_config: dict | None = None) -> Flask:
             q = q.filter(Task.period == period)
         if request.args.get("assignee") == "me":
             q = q.filter(or_(Task.assignee_id == g.user.id, Task.reviewer_id == g.user.id, Task.partner_id == g.user.id))
+        elif request.args.get("assignee") == "none":
+            q = q.filter(Task.assignee_id.is_(None))
         elif request.args.get("assignee"):
             q = q.filter(Task.assignee_id == int_or_none(request.args["assignee"]))
-        if request.args.get("action"):
+        state = request.args.get("state", "")
+        if request.args.get("action") or state:
             q = q.filter(Task.status.in_(OPEN_STATUSES))
         if request.args.get("q"):
             like = f"%{request.args['q'].strip()}%"
@@ -1049,6 +1052,31 @@ def create_app(test_config: dict | None = None) -> Flask:
         tasks_ = q.order_by(Task.due_date.is_(None), Task.due_date, Client.name).limit(2000).all()
         if request.args.get("action"):
             tasks_ = [x for x in tasks_ if x.action_by == request.args["action"]]
+        if state == "not_started":
+            tasks_ = [x for x in tasks_ if x.stage_index < 0]
+        elif state == "returned":
+            tasks_ = [x for x in tasks_ if x.returned]
+        elif state == "overdue":
+            tasks_ = [x for x in tasks_ if x.is_overdue(today())]
+        # Drill-down from the 'Outstanding by trainee' figures: show the matching jobs as a client list
+        drill = None
+        if request.args.get("assignee") or request.args.get("action") or state:
+            who = request.args.get("assignee", "")
+            parts = []
+            if who == "me":
+                parts.append("Me")
+            elif who == "none":
+                parts.append("Unassigned")
+            elif who:
+                u = db.session.get(User, int_or_none(who) or 0)
+                parts.append(u.display_name if u else "Unknown")
+            else:
+                parts.append("All trainees")
+            if request.args.get("action"):
+                parts.append(f"waiting on {request.args['action'].lower()}")
+            parts.append({"not_started": "not started", "returned": "with review notes",
+                          "overdue": "overdue"}.get(state, ""))
+            drill = " · ".join(p for p in parts if p)
         counts = {tp.id: scoped(Task.query.filter(Task.template_id == tp.id, Task.status.in_(OPEN_STATUSES))).count()
                   for tp in templates}
         summary = workload_summary(tpl, today(), g.user) if overview else []
@@ -1057,7 +1085,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         return render_template("workflow.html", division=d, templates=templates, tpl=tpl,
                                columns=pipeline_columns(tpl, tasks_), args=request.args, show=show,
                                users=User.query.filter_by(active=True).order_by(User.name).all(), counts=counts,
-                               summary=summary, periods=task_periods, period=period, overview=overview)
+                               summary=summary, periods=task_periods, period=period, overview=overview,
+                               tasks=tasks_, drill=drill, state=state)
 
     @app.route("/tasks/<int:task_id>/checklist", methods=["POST"])
     @login_required
