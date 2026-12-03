@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import os
 import secrets
@@ -401,8 +402,29 @@ def create_app(test_config: dict | None = None) -> Flask:
             if not token or not secrets.compare_digest(token, session["csrf"]):
                 abort(400, "Invalid or missing form token - please reload the page and try again.")
 
+    _asset_versions: dict = {}
+
+    def asset_url(filename: str) -> str:
+        """Static file URL with a content hash, so browsers can keep it for a year and still get every update."""
+        path = os.path.join(app.static_folder, filename)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return url_for("static", filename=filename)
+        cached = _asset_versions.get(filename)
+        if not cached or cached[0] != mtime:
+            with open(path, "rb") as fh:
+                cached = (mtime, hashlib.sha256(fh.read()).hexdigest()[:12])
+            _asset_versions[filename] = cached
+        return url_for("static", filename=filename, v=cached[1])
+
+    app.jinja_env.globals["asset_url"] = asset_url
+
     @app.after_request
     def security_headers(resp):
+        if request.path.startswith("/static/") and request.args.get("v") and resp.status_code == 200:
+            # Versioned URL: the content never changes, so no re-checking on every page.
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "same-origin")

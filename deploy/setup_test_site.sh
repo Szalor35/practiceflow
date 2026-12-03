@@ -146,7 +146,7 @@ done
 say "Building and deploying the website (a few minutes)"
 gcloud run deploy "$SERVICE" --source . --region="$REGION" --service-account="$SA" \
   --add-cloudsql-instances="$CONN" --allow-unauthenticated \
-  --min-instances=0 --max-instances=1 --memory=512Mi --cpu=1 \
+  --min-instances=0 --max-instances=1 --memory=1Gi --cpu=1 \
   --set-env-vars="^|^ALLOWED_DOMAINS=${DOMAINS}|ADMIN_EMAILS=${ADMINS}|GOOGLE_CLIENT_ID=${CLIENT_ID}|UPLOAD_BUCKET=${BUCKET}|TIMEZONE=Africa/Johannesburg|DEV_LOGIN=0" \
   --set-secrets="SECRET_KEY=pace-secret-key:latest,DATABASE_URL=pace-db-url:latest,GOOGLE_CLIENT_SECRET=pace-google-secret:latest,CRON_TOKEN=pace-cron-token:latest" \
   --quiet

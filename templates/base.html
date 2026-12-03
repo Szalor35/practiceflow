@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ firm_name }}{% endblock %} · {{ firm_name }}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% include '_css.html' %}
   {% include '_brand_style.html' %}
   <link rel="icon" href="{{ url_for('brand_logo') }}">
 </head>

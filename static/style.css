@@ -1,4 +1,5 @@
 :root {
+  --css-loaded: 1; /* checked by _css.html to retry a failed stylesheet load */
   --bg: #f6f7f9;
   --surface: #ffffff;
   --surface-2: #f1f3f6;

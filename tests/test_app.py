@@ -1320,3 +1320,17 @@ def test_invoice_reminders_google_tasks(app, monkeypatch):
     k.post(f"/tasks/{t2id}/checklist", data={"csrf_token": "tok", "scope": "Finalisation", "done": [str(idx)]})
     with app.app_context():
         assert InvoiceReminder.query.filter_by(task_id=t2id).one().status == "done"
+
+
+def test_stylesheet_is_versioned_and_long_cached(app):
+    import re
+    client = app.test_client()
+    html = client.get("/login").get_data(as_text=True)
+    m = re.search(r'href="(/static/style\.css\?v=[0-9a-f]{12})"', html)
+    assert m, "stylesheet link should carry a content hash"
+    assert "--css-loaded" in html or "main-css" in html
+    r = client.get(m.group(1))
+    assert r.status_code == 200
+    assert "max-age=31536000" in r.headers["Cache-Control"]
+    assert b"--css-loaded: 1" in r.data
+    r.close()

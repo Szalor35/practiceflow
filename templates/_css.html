@@ -1,0 +1,23 @@
+<link rel="stylesheet" id="main-css" href="{{ asset_url('style.css') }}">
+<script>
+/* If the stylesheet didn't arrive (network blip / server restart), fetch it again instead of showing a bare page. */
+(function () {
+  var tries = 0, base = "{{ asset_url('style.css') }}";
+  function loaded() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--css-loaded").trim() === "1";
+  }
+  function retry() {
+    if (loaded() || tries >= 4) return;
+    tries++;
+    var l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = base + (base.indexOf("?") < 0 ? "?" : "&") + "r=" + Date.now();
+    l.onload = function () { if (!loaded()) setTimeout(retry, 800 * tries); };
+    l.onerror = function () { setTimeout(retry, 800 * tries); };
+    document.head.appendChild(l);
+  }
+  document.getElementById("main-css").addEventListener("error", function () { setTimeout(retry, 300); });
+  window.addEventListener("DOMContentLoaded", function () { setTimeout(retry, 50); });
+  window.addEventListener("pageshow", function () { setTimeout(retry, 50); });
+})();
+</script>
