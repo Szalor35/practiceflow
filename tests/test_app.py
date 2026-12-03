@@ -1,7 +1,8 @@
 """Run with:  python -m pytest -q"""
 import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(), "t.db")
+# set TEST_DATABASE_URL to run the suite against PostgreSQL (an empty database)
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or "sqlite:///" + os.path.join(tempfile.mkdtemp(), "t.db")
 os.environ["ALLOWED_DOMAINS"] = "example.com"
 os.environ["SESSION_COOKIE_SECURE"] = "0"
 

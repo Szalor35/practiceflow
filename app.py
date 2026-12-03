@@ -231,8 +231,10 @@ def create_app(test_config: dict | None = None) -> Flask:
     os.makedirs(app.instance_path, exist_ok=True)
 
     db_url = os.environ.get("DATABASE_URL") or f"sqlite:///{os.path.join(app.instance_path, 'practiceflow.db')}"
-    if db_url.startswith("postgres://"):
-        db_url = db_url.replace("postgres://", "postgresql://", 1)
+    # PostgreSQL: always use the psycopg2 driver that the Docker image installs
+    for prefix in ("postgres://", "postgresql://"):
+        if db_url.startswith(prefix):
+            db_url = "postgresql+psycopg2://" + db_url[len(prefix):]
 
     app.config.update(
         SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
@@ -270,6 +272,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.create_all()
         _migrate(app)
         _ensure_services()
+        # A brand-new (production) database sets itself up with the default workflows, jobs and services.
+        if not Division.query.first() and os.environ.get("AUTO_SEED", "1") == "1":
+            from seed import seed_defaults
+            seed_defaults()
 
     # ------------------------------------------------------------------ helpers
     def today() -> date:

@@ -3,3 +3,6 @@ instance/
 __pycache__/
 tests/
 .git/
+.venv/
+.vscode/
+*.pyc

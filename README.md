@@ -198,6 +198,10 @@ SESSION_COOKIE_SECURE=0 python app.py   # open http://localhost:5001
 
 ## 3. Put it online
 
+**Test website:** follow **[DEPLOY_TEST_SITE.md](DEPLOY_TEST_SITE.md)**. One script (`deploy/setup_test_site.sh`, run in Google Cloud Shell) creates the database, file bucket, secrets and Cloud Run service in your project, and can be re-run to publish updates.
+
+### Manual set-up (reference)
+
 You can host it anywhere that runs Docker or Python. Use **PostgreSQL** in production by setting `DATABASE_URL`.
 
 **Google Cloud Run + Cloud SQL (works well alongside Google Workspace):**
