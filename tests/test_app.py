@@ -1414,7 +1414,8 @@ def test_my_work_shows_only_jobs_on_my_plate(app):
             job = db.session.get(Task, tid)
             return {u.email for u in (trainee, manager, partner) if job in my_plate(u)[0]}
 
-        t.stage, t.status = t.stage_defs[0]["name"], "in_progress"; db.session.commit()
+        first_trainee_stage = next(s["name"] for s in t.stage_defs if s["kind"] in ("", "vat"))
+        t.stage, t.status = first_trainee_stage, "in_progress"; db.session.commit()
         assert holders() == {trainee.email}
         t.stage, t.status = review, "review"; db.session.commit()
         assert holders() == {manager.email}
