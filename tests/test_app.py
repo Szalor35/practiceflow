@@ -1433,3 +1433,22 @@ def test_dashboard_follows_showing_choice_but_my_work_does_not(app):
         u.view_scope = "mine"
         assert plate_mine == [t.id for t in my_plate(u)[0]]
     assert mine != firm, "whole-firm view should show more than My clients"
+
+
+def test_job_with_client_stays_visible_on_my_work(app):
+    from services import my_plate
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["not_started", "in_progress"])).all()
+                 if t.assignee_id and any(s["kind"] == "client" for s in t.stage_defs) and not t.returned)
+        tid, old_stage, old_status = t.id, t.stage, t.status
+        t.stage = next(s["name"] for s in t.stage_defs if s["kind"] == "client"); t.status = "awaiting_client"
+        db.session.commit()
+        trainee = t.assignee
+        now, waiting = my_plate(trainee)
+        assert tid not in [x.id for x in now] and tid in [x.id for x in waiting]
+        email, cname = trainee.email, t.client.name
+    c = app.test_client(); login(c, email)
+    html = c.get("/tasks?assignee=me&status=open&period=all").get_data(as_text=True)
+    assert 'id="with-client"' in html and "with the client</a>" in html
+    with app.app_context():
+        t = db.session.get(Task, tid); t.stage, t.status = old_stage, old_status; db.session.commit()

@@ -5,7 +5,7 @@
 {% set mine = args.get('assignee') == 'me' %}
 <div class="topbar">
   <div><h1>{{ 'My work' if mine else 'Tasks' }}</h1>
-    <div class="muted">{% if plate %}<b>{{ tasks|length }}</b> job{{ 's' if tasks|length != 1 }} waiting for you to action{% else %}{{ tasks|length }} task{{ 's' if tasks|length != 1 }}{% endif %}{% if period and period != 'all' %} · {{ period_label(period) }}{% endif %}{% if tasks|length >= 1000 %} (first 1000 shown — narrow your filters){% endif %}</div></div>
+    <div class="muted">{% if plate %}<b>{{ tasks|length }}</b> job{{ 's' if tasks|length != 1 }} waiting for you to action{% if waiting %} · <a href="#with-client">{{ waiting|length }} with the client</a>{% endif %}{% else %}{{ tasks|length }} task{{ 's' if tasks|length != 1 }}{% endif %}{% if period and period != 'all' %} · {{ period_label(period) }}{% endif %}{% if tasks|length >= 1000 %} (first 1000 shown — narrow your filters){% endif %}</div></div>
   <div class="actions">
     <a class="btn" href="{{ url_for('tasks_export', **args) }}">Export CSV</a>
     <a class="btn primary" href="{{ url_for('task_new') }}">+ New task</a>
@@ -80,15 +80,24 @@
   </table></div></div>
 </form>
 {% if plate and waiting %}
-<details class="card" style="margin-top:14px">
-  <summary><b>Waiting on the client</b> <span class="tag">{{ waiting|length }}</span> <span class="small muted">– not counted above; follow up if needed</span></summary>
-  <ul class="list" style="margin-top:10px">
-  {% for t in waiting %}
-    <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
-      <div class="cell-sub">{{ t.title }} · {{ t.next_step }}</div></div><div class="small">{{ due(t) }}</div></li>
-  {% endfor %}
-  </ul>
-</details>
+<section class="card flush" id="with-client" style="margin-top:14px">
+  <div class="card-head" style="padding:14px 16px 0"><h2>With the client <span class="tag">{{ waiting|length }}</span></h2>
+    <span class="small muted">Your jobs waiting on the client – not counted as work to action; follow up if needed</span></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Client</th><th>Job</th><th>Where it is</th><th class="hide-sm">Month</th><th class="hide-sm">Last update</th><th>Due</th></tr></thead>
+    <tbody>
+    {% for t in waiting %}
+      <tr class="{{ 'is-overdue' if t.is_overdue(today) }}">
+        <td><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a></td>
+        <td>{{ t.title }}</td>
+        <td><span class="badge s-awaiting_client"><span class="dot"></span>{{ t.current_stage.name if t.current_stage else 'Awaiting client' }}</span></td>
+        <td class="hide-sm num">{{ period_label(t.period) }}</td>
+        <td class="hide-sm small">{{ t.updated_at|d if t.updated_at else '' }}</td>
+        <td>{{ due(t) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody></table></div>
+</section>
 {% endif %}
 {% for t in tasks if can_edit_task(t) %}
 <form id="qs-{{ t.id }}" method="post" action="{{ url_for('task_status', task_id=t.id) }}" hidden>

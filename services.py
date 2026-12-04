@@ -233,7 +233,8 @@ def my_plate(user: User, tasks=None):
     if tasks is None:
         tasks = involved_tasks(user).all()
     now = [t for t in tasks if t.on_plate(user)]
-    waiting = [t for t in tasks if t.next_actor == "Client" and t.assignee_id == user.id]
+    # jobs with the client stay visible to the person who runs them (the trainee, or the manager if unallocated)
+    waiting = [t for t in tasks if t.next_actor == "Client" and (t.assignee_id or t.reviewer_id) == user.id]
     key = lambda t: (t.due_date is None, t.due_date or date.max, t.client.name if t.client else t.title)
     return sorted(now, key=key), sorted(waiting, key=key)
 
