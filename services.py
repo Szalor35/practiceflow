@@ -1134,14 +1134,34 @@ def wb_save(manager, trainee, week_end: date, form, trainee_mode: bool = False) 
 
 
 def move_to_stage(user, task, target: int, comment: str = "", notes: list[str] | None = None) -> str:
-    """Drag-and-drop on a workflow board: turn 'move this card to column `target`' into the right action,
-    with the same rules as the buttons (no skipping, checklists, reviewers approve, trainees can't sign off)."""
+    """Drag-and-drop on a workflow board. Managers and partners may move a job to any stage (logged).
+    Trainees follow the rules of the buttons (no skipping, checklists, reviewers approve)."""
     defs = task.stage_defs
     cur = task.stage_index
     if not defs or not -1 <= target < len(defs):
         raise StageError("Unknown stage.")
     if target == cur:
         return "No change."
+    kind_here = defs[cur]["kind"] if cur >= 0 else ""
+    # Managers and partners can put a job on any stage (e.g. work already done before AddFlo, or to correct a job).
+    # Sending back from a review with review notes still runs the normal review loop.
+    if user.is_manager and not (notes and target < cur and kind_here in ("review", "partner")):
+        if target < cur and not comment:
+            raise StageError("Give a reason for moving the job back.")
+        here = defs[cur]["name"] if cur >= 0 else "Not started"
+        old_status = task.status
+        task.returned = False
+        _set_stage(task, target, user)
+        there = task.stage or "Not started"
+        _log(task, user, (comment + "\n" if comment else "") + f"Moved from “{here}” to “{there}”",
+             defs[cur]["name"] if cur >= 0 else None, new_stage=task.stage, old_status=old_status)
+        return "Job completed. 🎉" if task.status == "completed" else f"Moved to “{there}”."
+    # trainees: one step at a time, with the checks of the buttons
+    if not is_trainee_for(user, task):
+        raise StageError("Only the trainee on this job, or a manager or partner, can move it.")
+    if target > cur and kind_here in ("review", "partner"):
+        who = "partner" if kind_here == "partner" else "manager"
+        raise StageError(f"“{defs[cur]['name']}” is the {who}'s review – only the {who} can approve it.")
     if target > cur:
         nxt = task.next_stage_index(-1) if cur < 0 else task.next_stage_index()
         if target != nxt:

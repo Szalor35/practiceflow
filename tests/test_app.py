@@ -1023,7 +1023,20 @@ def test_drag_between_stages(app):
         t = db.session.get(Task, tid)
         assert t.stage == "Engagement setup"
         log = [u.comment for u in t.updates]
-        assert "Start again - wrong year" in log and "moved on the board" in log
+        assert any("Start again - wrong year" in x for x in log) and "moved on the board" in log
+    # managers and partners can put a job on any stage, skipping ahead (logged)
+    r = move(m, 4, comment="Already done before AddFlo")
+    assert r.status_code == 200, r.json
+    with app.app_context():
+        t = db.session.get(Task, tid)
+        assert t.stage == names[4]
+        assert any("Moved from “Engagement setup” to" in (u.comment or "") for u in t.updates)
+    r = move(m, -1, comment="Not started yet")                       # ...and back to Not started
+    assert r.status_code == 200
+    with app.app_context():
+        assert db.session.get(Task, tid).stage is None
+    r = move(k, 2)                                                    # trainees still can't skip
+    assert r.status_code == 400 and "can't be skipped" in r.json["error"]
 
 
 def _filled_import(template_bytes, staff, clients, services):
