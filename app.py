@@ -76,6 +76,9 @@ from models import (
     utcnow,
 )
 from services import (
+    close_jobs_for_service,
+    close_jobs_of_removed_services,
+    reopen_jobs_for_service,
     involved_tasks,
     my_plate,
     available_periods,
@@ -300,6 +303,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         _migrate(app)
         _ensure_services()
         _normalize_entity_types()
+        close_jobs_of_removed_services()
         # A brand-new (production) database sets itself up with the default workflows, jobs and services.
         if not Division.query.first() and os.environ.get("AUTO_SEED", "1") == "1":
             from seed import seed_defaults
@@ -1525,7 +1529,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                                   f.get(f"freq_x_{tpl.id}"))
 
         existing = {s.template_id: s for s in c.services}
-        touched, moved_jobs = [], 0
+        touched, moved_jobs, closed_jobs, reopened_jobs = [], 0, 0, 0
         freqs = {k for k, _, _ in SERVICE_FREQUENCIES}
         for tpl_id, (assignee, reviewer, freq) in wanted.items():
             s = existing.get(tpl_id)
@@ -1534,6 +1538,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                 db.session.add(s)
             elif s.active and (s.assignee_id != assignee or s.reviewer_id != reviewer):
                 moved_jobs += reallocate_open_jobs(s, assignee, reviewer)
+            if s.id and not s.active:
+                reopened_jobs += reopen_jobs_for_service(s, g.user)
             s.active = True
             s.assignee_id, s.reviewer_id = assignee, reviewer
             if tpl_id in budgets:
@@ -1551,11 +1557,15 @@ def create_app(test_config: dict | None = None) -> Flask:
             touched.append(s.id)
         for tpl_id, s in existing.items():
             if tpl_id not in wanted:
+                if s.active:
+                    closed_jobs += close_jobs_for_service(s, g.user)
                 s.active = False
         db.session.commit()
         created = generate_tasks_for_period(current_period(), g.user, service_ids=touched) if touched else 0
         flash("Services saved." + (f" {created} job(s) created for this month." if created else "")
-              + (f" {moved_jobs} open job(s) moved to the new allocation." if moved_jobs else ""), "success")
+              + (f" {moved_jobs} open job(s) moved to the new allocation." if moved_jobs else "")
+              + (f" {closed_jobs} open job(s) of unticked services removed from the workflows." if closed_jobs else "")
+              + (f" {reopened_jobs} job(s) reopened." if reopened_jobs else ""), "success")
         return redirect(url_for("client_detail", client_id=c.id))
 
     # ------------------------------------------------------------------ templates

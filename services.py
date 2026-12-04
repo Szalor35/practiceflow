@@ -471,6 +471,51 @@ def available_periods(today: date):
 
 
 # --------------------------------------------------------------------------- pipelines (annual workflows)
+SERVICE_REMOVED = "Service removed from the client – job closed"
+SERVICE_RESTORED = "Service ticked again – job reopened"
+
+
+def close_jobs_for_service(svc, user=None) -> int:
+    """A service was unticked: its open jobs leave the workflows, boards, My work and the whiteboard.
+    They are closed as 'Not applicable' (history kept) rather than deleted, so ticking it again reopens them."""
+    n = 0
+    for t in Task.query.filter(Task.service_id == svc.id, Task.status.in_(OPEN_STATUSES)).all():
+        db.session.add(TaskUpdate(task_id=t.id, user_id=user.id if user else None, old_status=t.status,
+                                  new_status="not_applicable", comment=SERVICE_REMOVED))
+        t.status = "not_applicable"
+        n += 1
+    return n
+
+
+def reopen_jobs_for_service(svc, user=None) -> int:
+    """The service was ticked again: reopen the jobs that were closed when it was unticked."""
+    n = 0
+    closed = Task.query.filter(Task.service_id == svc.id, Task.status == "not_applicable").all()
+    for t in closed:
+        last = (TaskUpdate.query.filter(TaskUpdate.task_id == t.id,
+                                        TaskUpdate.comment.in_([SERVICE_REMOVED, SERVICE_RESTORED]))
+                .order_by(TaskUpdate.id.desc()).first())
+        if not last or last.comment != SERVICE_REMOVED:
+            continue  # closed for another reason - leave it
+        new = (last.old_status if last.old_status in OPEN_STATUSES
+               else status_for_stage(t.stage_defs, t.stage_index, bool(t.open_review_notes)))
+        t.status = new if new in OPEN_STATUSES else "in_progress"
+        db.session.add(TaskUpdate(task_id=t.id, user_id=user.id if user else None, old_status="not_applicable",
+                                  new_status=t.status, comment=SERVICE_RESTORED))
+        n += 1
+    return n
+
+
+def close_jobs_of_removed_services() -> int:
+    """One-off tidy-up: open jobs of services that were unticked before this rule existed."""
+    n = 0
+    for svc in ClientService.query.filter(ClientService.active.is_(False)).all():
+        n += close_jobs_for_service(svc)
+    if n:
+        db.session.commit()
+    return n
+
+
 def pipeline_columns(template: TaskTemplate, tasks):
     """Group tasks into kanban columns: 'Not started' + one per stage."""
     defs = template.stage_defs

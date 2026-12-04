@@ -347,6 +347,9 @@ def apply(res: ImportResult, by_user) -> dict:
             if s is None:
                 s = ClientService(client_id=c.id, template_id=tid)
                 db.session.add(s)
+            elif not s.active:
+                from services import reopen_jobs_for_service
+                reopen_jobs_for_service(s)
             s.active = True
             s.frequency = "monthly"
             if p["trainee"]:

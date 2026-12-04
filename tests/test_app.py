@@ -1455,3 +1455,44 @@ def test_job_with_client_off_my_work_but_on_workflow(app):
     assert f'data-task="{tid}"' in board, "...but it stays on the workflow board"
     with app.app_context():
         t = db.session.get(Task, tid); t.stage, t.status = old_stage, old_status; db.session.commit()
+
+
+def test_unticking_a_service_removes_its_jobs_and_ticking_restores_them(app):
+    """Untick a service on the client: its open jobs leave the workflows. Tick it again: they come back."""
+    import re
+    from models import ClientService, Service
+    with app.app_context():
+        svc = next(cs for cs in ClientService.query.filter_by(active=True).all()
+                   if Task.query.filter(Task.service_id == cs.id, Task.status.in_(["not_started", "in_progress"])).count()
+                   and cs.template and cs.template.stage_defs)
+        cid, sid = svc.client_id, svc.id
+        open_ids = [t.id for t in Task.query.filter(Task.service_id == sid, Task.status.in_(["not_started", "in_progress",
+                                                                                            "awaiting_client", "review"]))]
+        did, tpl_id = svc.template.division_id, svc.template_id
+    c = app.test_client(); login(c, "thandi.mokoena@example.com")
+    page = c.get(f"/clients/{cid}").get_data(as_text=True)
+    form = page[page.index('action="/clients/%d/services"' % cid):]
+    form = form[:form.index("</form>")]
+    data = {"csrf_token": "tok"}
+    for name, value in re.findall(r'<input[^>]*type="checkbox"[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*checked', form):
+        data[name] = value
+    for name in re.findall(r'<input[^>]*type="checkbox"[^>]*name="([^"]+)"[^>]*checked', form):
+        data.setdefault(name, "on")
+    for m in re.finditer(r'<select[^>]*name="([^"]+)"[^>]*>(.*?)</select>', form, re.S):
+        sel = re.search(r'<option[^>]*value="([^"]*)"[^>]*selected', m.group(2))
+        data[m.group(1)] = sel.group(1) if sel else ""
+    for name, value in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form):
+        if "checkbox" not in name:
+            data.setdefault(name, value)
+    with app.app_context():
+        owning = [sv.id for sv in Service.query.all() if any(t.id == tpl_id for t in sv.templates)]
+    off = {k: v for k, v in data.items() if not any(k == f"service_{o}" for o in owning)}
+    r = c.post(f"/clients/{cid}/services", data=off, follow_redirects=True)
+    assert "removed from the workflows" in r.get_data(as_text=True)
+    with app.app_context():
+        assert all(db.session.get(Task, i).status == "not_applicable" for i in open_ids)
+    board = c.get(f"/workflows/{did}?t={tpl_id}&period=all").get_data(as_text=True)
+    assert not any(f'data-task="{i}"' in board for i in open_ids)
+    r = c.post(f"/clients/{cid}/services", data=data, follow_redirects=True)
+    with app.app_context():
+        assert all(db.session.get(Task, i).status != "not_applicable" for i in open_ids)
