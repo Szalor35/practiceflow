@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from sqlalchemy import func
 
 from models import (
+    with_job_details,
     DONE_STATUSES,
     OPEN_STATUSES,
     STATUSES,
@@ -221,7 +222,7 @@ def involved_tasks(user: User):
     """Open jobs the user is involved in (as trainee, reviewer, partner or the client's partner) - ignores the
     'Showing' choice, because your own plate is always yours."""
     my_clients = db.session.query(Client.id).filter(Client.partner_id == user.id)
-    return Task.query.filter(Task.status.in_(OPEN_STATUSES),
+    return with_job_details(Task.query).filter(Task.status.in_(OPEN_STATUSES),
                              db.or_(Task.assignee_id == user.id, Task.reviewer_id == user.id,
                                     Task.partner_id == user.id, Task.client_id.in_(my_clients)))
 
@@ -355,14 +356,14 @@ def dashboard_data(period: str, today: date, division_id: int | None = None, use
     overdue_q = scope_tasks(Task.query.filter(Task.status.in_(OPEN_STATUSES), Task.due_date < today), user)
     if division_id:
         overdue_q = overdue_q.filter(Task.division_id == division_id)
-    overdue = overdue_q.order_by(Task.due_date).all()
+    overdue = with_job_details(overdue_q).order_by(Task.due_date).all()
 
     soon_q = scope_tasks(Task.query, user).filter(
         Task.status.in_(OPEN_STATUSES), Task.due_date >= today, Task.due_date <= today + timedelta(days=7)
     )
     if division_id:
         soon_q = soon_q.filter(Task.division_id == division_id)
-    due_soon = soon_q.order_by(Task.due_date).all()
+    due_soon = with_job_details(soon_q).order_by(Task.due_date).all()
 
     # per division
     divisions = Division.query.filter_by(active=True).order_by(Division.sort_order, Division.name).all()
@@ -791,13 +792,13 @@ def planning_items(user, today: date, months: int = 6, template_id: int | None =
     items = []
     # open jobs (already opened after year-end)
     q = scope_tasks(Task.query.filter(Task.template_id.in_(tpl_ids), Task.status.in_(OPEN_STATUSES)), user)
-    open_tasks = q.all()
+    open_tasks = with_job_details(q).all()
     items += [PlanItem(task=t) for t in open_tasks]
     # engagements that open within the planning horizon but haven't been created yet
     allowed = visible_client_ids(user)
     existing = {(sid, p) for (sid, p) in db.session.query(Task.service_id, Task.period).filter(
         Task.template_id.in_(tpl_ids), Task.service_id.isnot(None))}
-    services = (ClientService.query.join(Client).filter(
+    services = (ClientService.query.join(Client).options(db.contains_eager(ClientService.client)).filter(
         ClientService.template_id.in_(tpl_ids), ClientService.active.is_(True), Client.active.is_(True)).all())
     for i in range(0, months + 1):
         y, m = add_months(today.year, today.month, i)
@@ -881,7 +882,7 @@ def wb_trainee_week(trainee, week_end: date) -> dict:
     month = period_str(week_end)
     entries = WhiteboardEntry.query.filter_by(user_id=trainee.id, week_end=week_end).all()
     by_task = {e.task_id: e for e in entries if e.task_id}
-    tasks = Task.query.filter(Task.assignee_id == trainee.id).filter(
+    tasks = with_job_details(Task.query).filter(Task.assignee_id == trainee.id).filter(
         db.or_(Task.status.in_(OPEN_STATUSES), Task.id.in_(list(by_task) or [-1]))).all()
     tasks += [e.task for e in entries if e.task_id and e.task and e.task.assignee_id != trainee.id]
     before = wb_planned_before([t.id for t in tasks], week_end)

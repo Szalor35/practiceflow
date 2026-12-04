@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import functools
 import json
 from datetime import date, datetime
 
@@ -51,6 +52,11 @@ BOARD_TYPES = [
 # The last stage is the finish line: reaching it completes the job.
 STAGE_KINDS = {"client": "awaiting_client", "review": "review", "partner": "review", "vat": "in_progress"}
 STAGE_ACTOR = {"": "Trainee", "vat": "Trainee", "client": "Client", "review": "Manager", "partner": "Partner"}
+
+
+@functools.lru_cache(maxsize=256)
+def _parse_stages_cached(text: str) -> list[dict]:
+    return parse_stages(text)
 
 
 def parse_stages(text: str | None) -> list[dict]:
@@ -389,7 +395,8 @@ class TaskTemplate(db.Model):
 
     @property
     def stage_defs(self):
-        return parse_stages(self.stages)
+        # Parsed once per distinct stage text and shared (read-only) - list pages ask for this thousands of times.
+        return _parse_stages_cached(self.stages or "")
 
     @staticmethod
     def default_show_on_board(frequency: str, months: str | None) -> bool:
@@ -484,6 +491,12 @@ class ClientService(db.Model):
     reviewer = db.relationship("User", foreign_keys=[reviewer_id])
 
     __table_args__ = (db.UniqueConstraint("client_id", "template_id"),)
+
+
+def with_job_details(q):
+    """For pages that list jobs: load each job's client and review notes in one go, not one query per job."""
+    from sqlalchemy.orm import selectinload
+    return q.options(selectinload(Task.client), selectinload(Task.review_notes))
 
 
 class Task(db.Model):
@@ -827,8 +840,8 @@ class WhiteboardEntry(db.Model):
     updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
 
     user = db.relationship("User", foreign_keys=[user_id])
-    task = db.relationship("Task")
-    client = db.relationship("Client")
+    task = db.relationship("Task", lazy="selectin")
+    client = db.relationship("Client", lazy="selectin")
     updated_by = db.relationship("User", foreign_keys=[updated_by_id])
 
 

@@ -17,7 +17,7 @@ git pull --ff-only
 gcloud services enable tasks.googleapis.com --quiet >/dev/null 2>&1 || true
 
 echo "==> Building and deploying '$SERVICE' in $PROJECT_ID (a few minutes)"
-gcloud run deploy "$SERVICE" --source . --region="$REGION" --memory=1Gi --quiet
+gcloud run deploy "$SERVICE" --source . --region="$REGION" --memory=1Gi --cpu-boost --quiet
 
 echo
 echo "Done: $(gcloud run services describe "$SERVICE" --region="$REGION" --format='value(status.url)')"

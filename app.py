@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import hashlib
 import io
 import os
@@ -30,6 +31,7 @@ from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from models import (
+    with_job_details,
     ENTITY_SHORT,
     ENTITY_TYPES,
     normalize_entity_type,
@@ -452,6 +454,17 @@ def create_app(test_config: dict | None = None) -> Flask:
             # Versioned URL: the content never changes, so no re-checking on every page.
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        # Compress pages (HTML/CSV/JSON): a big whiteboard goes from ~2 MB to ~150 KB over the wire
+        if (resp.status_code == 200 and not resp.direct_passthrough and "gzip" in request.headers.get("Accept-Encoding", "")
+                and "Content-Encoding" not in resp.headers
+                and (resp.mimetype or "").split("/")[0] in ("text", "application")
+                and (resp.mimetype.startswith("text/") or resp.mimetype in ("application/json", "application/javascript"))):
+            data = resp.get_data()
+            if len(data) > 1400:
+                resp.set_data(gzip.compress(data, compresslevel=5))
+                resp.headers["Content-Encoding"] = "gzip"
+                resp.headers["Content-Length"] = str(len(resp.get_data()))
+                resp.vary.add("Accept-Encoding")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         return resp
@@ -768,7 +781,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "status": [Task.status, Task.due_date],
             "updated": [Task.updated_at.desc()],
         }.get(sort, [Task.due_date])
-        return q.order_by(*order), period
+        return with_job_details(q).order_by(*order), period
 
     @app.route("/tasks")
     @login_required
@@ -1050,7 +1063,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         def scoped(q):
             return scope_tasks(q, g.user)
 
-        q = scoped(Task.query.outerjoin(Client).filter(Task.template_id == tpl.id))
+        q = with_job_details(scoped(Task.query.outerjoin(Client).filter(Task.template_id == tpl.id)))
         if show == "open":
             q = q.filter(Task.status.in_(OPEN_STATUSES))
         elif show == "done":
@@ -1250,7 +1263,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         divisions = nav_workflows()
         division_id = int_or_none(request.args.get("division"))
         show_all = request.args.get("all") == "1"
-        q = scope_tasks(Task.query.filter(Task.period == period, Task.client_id.isnot(None)), g.user)
+        q = with_job_details(scope_tasks(Task.query.filter(Task.period == period, Task.client_id.isnot(None)), g.user))
         if division_id:
             q = q.filter(Task.division_id == division_id)
         if not show_all:
@@ -1311,7 +1324,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             q = q.filter(or_(Client.entity_type.is_(None), Client.entity_type == ""))
         elif entity:
             q = q.filter(Client.entity_type == entity)
-        items = q.order_by(Client.name).all()
+        from sqlalchemy.orm import selectinload
+        items = q.options(selectinload(Client.subscriptions).selectinload(ClientSubscription.service)) \
+            .order_by(Client.name).all()
         open_counts = dict(
             scope_tasks(db.session.query(Task.client_id, db.func.count(Task.id)), g.user)
             .filter(Task.status.in_(OPEN_STATUSES)).group_by(Task.client_id).all()
