@@ -1419,3 +1419,17 @@ def test_my_work_page_count_matches_plate(app):
     c = app.test_client(); login(c, email)
     html = c.get("/tasks?assignee=me&status=open&period=all").get_data(as_text=True)
     assert re.search(r"<b>(\d+)</b> jobs? waiting for you to action", html).group(1) == str(expected)
+
+
+def test_dashboard_follows_showing_choice_but_my_work_does_not(app):
+    """Dashboard figures follow 'Showing' (My clients / department / whole firm); My work is always your own plate."""
+    from services import dashboard_data, my_plate
+    with app.app_context():
+        u = User.query.filter_by(email="thandi.mokoena@example.com").first()
+        period = Task.query.order_by(Task.period.desc()).first().period
+        u.view_scope = "mine"; mine = dashboard_data(period, date.today(), None, u)
+        u.view_scope = "all"; firm = dashboard_data(period, date.today(), None, u)
+        plate_mine = [t.id for t in my_plate(u)[0]]
+        u.view_scope = "mine"
+        assert plate_mine == [t.id for t in my_plate(u)[0]]
+    assert mine != firm, "whole-firm view should show more than My clients"
