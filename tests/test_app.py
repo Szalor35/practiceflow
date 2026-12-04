@@ -1435,7 +1435,7 @@ def test_dashboard_follows_showing_choice_but_my_work_does_not(app):
     assert mine != firm, "whole-firm view should show more than My clients"
 
 
-def test_job_with_client_stays_visible_on_my_work(app):
+def test_job_with_client_off_my_work_but_on_workflow(app):
     from services import my_plate
     with app.app_context():
         t = next(t for t in Task.query.filter(Task.status.in_(["not_started", "in_progress"])).all()
@@ -1447,8 +1447,11 @@ def test_job_with_client_stays_visible_on_my_work(app):
         now, waiting = my_plate(trainee)
         assert tid not in [x.id for x in now] and tid in [x.id for x in waiting]
         email, cname = trainee.email, t.client.name
+        did, tpl_id = t.division_id, t.template_id
     c = app.test_client(); login(c, email)
     html = c.get("/tasks?assignee=me&status=open&period=all").get_data(as_text=True)
-    assert 'id="with-client"' in html and "with the client</a>" in html
+    assert f'href="/tasks/{tid}?' not in html, "a job with the client is not on My work"
+    board = c.get(f"/workflows/{did}?t={tpl_id}&period=all").get_data(as_text=True)
+    assert f'data-task="{tid}"' in board, "...but it stays on the workflow board"
     with app.app_context():
         t = db.session.get(Task, tid); t.stage, t.status = old_stage, old_status; db.session.commit()

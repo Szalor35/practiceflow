@@ -788,17 +788,15 @@ def create_app(test_config: dict | None = None) -> Flask:
     def tasks():
         ensure_period_generated(current_period())
         q, period = filtered_tasks()
-        waiting = []
         plate = request.args.get("assignee") == "me" and request.args.get("status") != "done"
         if plate:
-            # My work: only jobs where I take the next step; jobs I run that wait on the client listed separately
-            items, waiting = my_plate(g.user, q.filter(Task.status.in_(OPEN_STATUSES)).all())
+            # My work: only jobs where I take the next step. Jobs with the client stay on the workflow boards.
+            items = my_plate(g.user, q.filter(Task.status.in_(OPEN_STATUSES)).all())[0]
         else:
             items = q.limit(1000).all()
         return render_template(
             "tasks.html",
             tasks=items,
-            waiting=waiting,
             plate=plate,
             period=period,
             periods=available_periods(today()),
