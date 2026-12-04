@@ -145,6 +145,8 @@ def _ensure_services():
     upgrade_payroll()
     from seed import retire_generic_afs
     retire_generic_afs()
+    from seed import upgrade_stage_templates
+    upgrade_stage_templates()
 
 
 def _migrate_task_unique_key():

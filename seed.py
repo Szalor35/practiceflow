@@ -75,7 +75,7 @@ EMP501_STAGES = (
     "Complete")
 
 # Annual engagements: trainee prepares -> manager review loop -> partner final review -> client approval
-AUDIT_STAGES = (
+AUDIT_STAGES_V1 = (  # first version (kept to upgrade existing databases)
     "Engagement setup\n"
     "  - Engagement letter on file\n"
     "  - Complete assignment budget\n"
@@ -104,6 +104,42 @@ AUDIT_STAGES = (
     "  - Transfer to ProfTax\n"
     "  - Sage journals\n"
     "  - Invoice client\n"
+    "  - Google Form\n"
+    "Complete")
+
+AUDIT_STAGES = (  # exactly as the firm's Audit template
+    "Engagement Setup\n"
+    "  - Engagement Letter on file\n"
+    "  - Complete assignment budget\n"
+    "  - PI Score Calculation\n"
+    "  - Working papers opened\n"
+    "Client information | client\n"
+    "  - Request list compiled and sent\n"
+    "  - Client information received\n"
+    "Fieldwork\n"
+    "  - Audit planning completed\n"
+    "  - Working papers completed\n"
+    "  - Draft AFS completed\n"
+    "Manager review | review\n"
+    "  - Manager review completed\n"
+    "  - Review notes cleared\n"
+    "Partner review | partner\n"
+    "  - Partner review completed\n"
+    "  - Review notes cleared\n"
+    "Client Approval | client\n"
+    "  - Finalisation pack sent\n"
+    "  - Client approval received\n"
+    "  - Signed AFS received\n"
+    "  - Signed versions saved\n"
+    "Finalisation\n"
+    "  - Finalisation section\n"
+    "  - Draftworx Backup\n"
+    "  - Export TB\n"
+    "  - Export Journals\n"
+    "  - Export XBRL (if applicable)\n"
+    "  - Transfer to ProfTax\n"
+    "  - Sage Journals\n"
+    "  - Invoice Client\n"
     "  - Google Form\n"
     "Complete")
 
@@ -328,6 +364,60 @@ SERVICES = [
     ("Tax", "Income tax returns and provisional tax", "", ["Income tax return (ITR14 / ITR12)", "Provisional tax (IRP6)"]),
     ("Secretarial", "CIPC annual returns and beneficial ownership", "", ["CIPC annual return"]),
 ]
+
+
+# Stage texts that were replaced: (template name, old default text, new text). A template still on the old
+# default is upgraded, with its jobs; a template a manager has edited is left alone.
+STAGE_UPGRADES = [
+    ("Audit", AUDIT_STAGES_V1, AUDIT_STAGES),
+]
+
+
+def upgrade_stage_templates() -> int:
+    """Move templates (and their jobs) from an old default stage text to the new one. Stages are matched by
+    position (same number of stages), checklist items by name (ignoring capitals); new items are added -
+    ticked already on stages the job has passed."""
+    from models import ReviewNote, parse_stages
+    n = 0
+    for name, old_text, new_text in STAGE_UPGRADES:
+        tpl = TaskTemplate.query.filter_by(name=name).first()
+        if not tpl or (tpl.stages or "").strip() != old_text.strip():
+            continue
+        old_defs, new_defs = parse_stages(old_text), parse_stages(new_text)
+        if len(old_defs) != len(new_defs):
+            continue
+        rename = {o["name"]: nw["name"] for o, nw in zip(old_defs, new_defs)}
+        tpl.stages = new_text
+        for t in Task.query.filter_by(template_id=tpl.id).all():
+            idx = next((i for i, o in enumerate(old_defs) if o["name"] == t.stage), -1)
+            if t.stage:
+                t.stage = rename.get(t.stage, t.stage)
+            items = t.checklist
+            for it in items:
+                if it.get("stage") in rename:
+                    it["stage"] = rename[it["stage"]]
+            have = {(it.get("stage"), it["item"].lower()) for it in items}
+            for si, st in enumerate(new_defs):
+                for ni in st["items"]:
+                    match = next((it for it in items if it.get("stage") == st["name"]
+                                  and it["item"].lower() == ni["item"].lower()), None)
+                    if match:
+                        match["item"] = ni["item"]  # new spelling / capitals
+                    elif (st["name"], ni["item"].lower()) not in have:
+                        entry = {"item": ni["item"], "done": si < idx or t.status in ("completed", "not_applicable"),
+                                 "stage": st["name"]}
+                        if ni.get("optional"):
+                            entry["optional"] = True
+                        items.append(entry)
+            order = {st["name"]: k for k, st in enumerate(new_defs)}
+            items.sort(key=lambda it: order.get(it.get("stage"), -1))
+            t.checklist = items
+            for rn in ReviewNote.query.filter_by(task_id=t.id).all():
+                rn.stage = rename.get(rn.stage, rn.stage)
+            n += 1
+    if n:
+        db.session.commit()
+    return n
 
 
 def seed_services():

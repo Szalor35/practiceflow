@@ -688,8 +688,12 @@ def test_audit_engagement(app):
         assert audit.exclusive_group == afs.exclusive_group == "afs"
         tpl = audit.templates[0]
         names = [s["name"] for s in tpl.stage_defs]
-        assert names == ["Engagement setup", "Client information", "Fieldwork", "Manager review", "Partner review",
-                         "Client approval", "Finalisation", "Complete"]
+        assert names == ["Engagement Setup", "Client information", "Fieldwork", "Manager review", "Partner review",
+                         "Client Approval", "Finalisation", "Complete"]
+        items = {s["name"]: [i["item"] for i in s["items"]] for s in tpl.stage_defs}
+        assert items["Manager review"] == ["Manager review completed", "Review notes cleared"]
+        assert items["Partner review"] == ["Partner review completed", "Review notes cleared"]
+        assert sum(len(v) for v in items.values()) + 7 == 33   # 33 on the firm's template (7 sections + 26 items)
         kinds = {s["name"]: s["kind"] for s in tpl.stage_defs}
         assert kinds["Manager review"] == "review" and kinds["Partner review"] == "partner"
         fin = next(s for s in tpl.stage_defs if s["name"] == "Finalisation")
@@ -728,14 +732,16 @@ def test_audit_engagement(app):
         with app.app_context():
             return db.session.get(Task, tid).stage
     act(k, action="start")
-    for st in ("Engagement setup", "Client information", "Fieldwork"):
+    for st in ("Engagement Setup", "Client information", "Fieldwork"):
         tick_all(st); act(k, action="complete")
     assert stage() == "Manager review"
     act(m, action="send_back", notes="Going concern assessment missing")
     with app.app_context():
         nid = db.session.get(Task, tid).open_review_notes[0].id
     act(k, action="clear_note", note_id=nid, comment="Added"); act(k, action="resubmit")
-    act(m, action="approve")
+    act(m, action="approve")                       # review checklist not ticked yet
+    assert stage() == "Manager review"
+    tick_all("Manager review"); act(m, action="approve")
     assert stage() == "Partner review"
     act(m, action="approve")                       # the manager can't do the partner's final review
     assert stage() == "Partner review"
@@ -743,9 +749,9 @@ def test_audit_engagement(app):
     with app.app_context():
         nid = db.session.get(Task, tid).open_review_notes[0].id
     act(k, action="clear_note", note_id=nid, comment="Done"); act(k, action="resubmit")
-    act(p, action="approve")
-    assert stage() == "Client approval"
-    tick_all("Client approval"); act(k, action="complete", comment="Signed AFS received")
+    tick_all("Partner review"); act(p, action="approve")
+    assert stage() == "Client Approval"
+    tick_all("Client Approval"); act(k, action="complete", comment="Signed AFS received")
     tick_all("Finalisation", skip_optional=True)   # XBRL not applicable - doesn't block
     act(k, action="complete")
     with app.app_context():
@@ -1509,3 +1515,32 @@ def test_unticking_a_service_removes_its_jobs_and_ticking_restores_them(app):
     r = c.post(f"/clients/{cid}/services", data=data, follow_redirects=True)
     with app.app_context():
         assert all(db.session.get(Task, i).status != "not_applicable" for i in open_ids)
+
+
+
+def test_old_audit_template_and_its_jobs_are_upgraded(app):
+    """A database still on the first Audit stages moves to the firm's exact template; jobs keep their place."""
+    from models import Service
+    from seed import AUDIT_STAGES, AUDIT_STAGES_V1, upgrade_stage_templates
+    from services import build_checklist
+    with app.app_context():
+        tpl = Service.query.filter_by(name="Audit").one().templates[0]
+        old_stages = tpl.stages
+        tpl.stages = AUDIT_STAGES_V1
+        job = Task(title="Audit", period="2099-01", client_id=None, division_id=tpl.division_id, template_id=tpl.id,
+                   stage="Client approval", status="awaiting_client")
+        job.checklist = build_checklist(tpl, False)
+        items = job.checklist
+        for it in items:
+            if it["stage"] in ("Engagement setup", "Client information", "Fieldwork"):
+                it["done"] = True
+        job.checklist = items
+        db.session.add(job); db.session.commit()
+        assert upgrade_stage_templates() >= 1
+        db.session.refresh(job); db.session.refresh(tpl)
+        assert tpl.stages == AUDIT_STAGES and job.stage == "Client Approval"
+        by = {(i["stage"], i["item"]): i["done"] for i in job.checklist}
+        assert by[("Engagement Setup", "Engagement Letter on file")] is True
+        assert by[("Manager review", "Manager review completed")] is True     # stage already passed
+        assert by[("Finalisation", "Invoice Client")] is False
+        db.session.delete(job); tpl.stages = old_stages; db.session.commit()
