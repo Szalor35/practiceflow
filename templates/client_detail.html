@@ -91,9 +91,18 @@
       <div class="table-wrap"><table>
         <thead><tr><th>Month</th><th>Task</th><th>Assignee</th><th>Due</th><th>Status</th></tr></thead>
         <tbody>{% for t in history %}
-          <tr class="{{ 'is-overdue' if t.is_overdue(today) }}"><td class="num">{{ t.period }}</td><td><a href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a></td><td>{{ person(t.assignee) }}</td><td>{{ due(t) }}</td><td>{{ status_badge(t) }}</td></tr>
-        {% else %}<tr><td colspan="5" class="empty">No tasks yet.</td></tr>{% endfor %}</tbody>
+          <tr class="{{ 'is-overdue' if t.is_overdue(today) }}"><td>{{ period_label(t.period) }}</td><td><a href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a></td><td>{{ person(t.assignee) }}</td><td>{{ due(t) }}</td><td>{{ status_badge(t) }}</td></tr>
+        {% else %}<tr><td colspan="5" class="empty">No jobs yet{% if upcoming %} – see when each one opens below{% elif not client.active_services %} – tick the services this client receives{% endif %}.</td></tr>{% endfor %}</tbody>
       </table></div>
+      {% set coming = upcoming|selectattr('next')|list %}
+      {% if coming %}
+      <div class="upcoming">
+        <div class="small muted" style="margin:10px 0 6px">Jobs are created automatically on the 1st of the month they open:</div>
+        <ul class="list">{% for r in coming %}
+          <li><div class="grow">{{ r.template.name }}</div><span class="small">opens {{ period_label(r.next) }}</span></li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
     </section>
   </div>
   <div class="stack">

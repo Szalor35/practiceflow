@@ -4,7 +4,7 @@
 {% block content %}
 <div class="topbar">
   <div><div class="small"><a href="{{ url_for('whiteboard', week=week.isoformat()) }}">← Whiteboard</a></div><h1>Month ahead</h1>
-    <div class="muted">Capacity (planning hours less leave) against what is planned on the whiteboard, per trainee and week. Only typed hours count; the suggestion shows what the due dates point to.</div></div>
+    <div class="muted">Per trainee and week: <b>Cap.</b> = planning hours less leave · <b>Plan</b> = hours typed on work · <b>Sugg.</b> = suggested hours not planned yet (from due dates and budgets) · <b>Free</b> = capacity less planned and suggested work, review and unbillable time.</div></div>
   <form class="actions" method="get"><input type="hidden" name="week" value="{{ week.isoformat() }}">
     <select name="weeks" onchange="this.form.submit()" aria-label="Weeks">{% for x in (4, 6, 8, 12) %}<option value="{{ x }}" {{ 'selected' if n == x }}>{{ x }} weeks</option>{% endfor %}</select></form>
 </div>
@@ -16,8 +16,8 @@
   <tbody>{% for r in rows %}<tr>
     <td><b>{{ r.trainee.display_name }}</b></td>
     {% for b in r.weeks %}
-      <td class="right num wk-l">{{ hrs(b.capacity) }}</td><td class="right num">{{ hrs(b.plan) }}</td><td class="right num muted">{{ hrs(b.suggested) }}</td>
-      <td class="right num">{% if b.free < 0 %}<span class="badge overdue">({{ '%.1f'|format(-b.free) }})</span>{% else %}{{ hrs(b.free) }}{% endif %}</td>
+      <td class="right num wk-l">{{ hrs(b.capacity) }}</td><td class="right num">{{ hrs(b.work_planned) }}</td><td class="right num muted">{{ hrs(b.suggested_open) }}</td>
+      <td class="right num" title="{{ '%.1f'|format(b.capacity) }} capacity − {{ '%.1f'|format(b.work_planned) }} planned − {{ '%.1f'|format(b.suggested_open) }} suggested − {{ '%.1f'|format(b.review_hours + b.unbillable_hours) }} review &amp; unbillable">{% if b.free_outlook < 0 %}<span class="badge overdue">({{ '%.1f'|format(-b.free_outlook) }})</span>{% else %}{{ hrs(b.free_outlook) }}{% endif %}</td>
     {% endfor %}
   </tr>{% else %}<tr><td colspan="{{ 1 + 4 * weeks|length }}" class="empty">No trainees are planned on the whiteboard.</td></tr>{% endfor %}</tbody>
 </table></div></div>

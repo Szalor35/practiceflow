@@ -6,6 +6,7 @@
   <form method="post" enctype="multipart/form-data" class="card stack" style="gap:14px">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field">App name<input type="text" name="name" value="{{ brand.name }}" maxlength="60" required></label>
+    <label class="field">Who to contact for access <span class="help">shown on the sign-in page, e.g. “Gerhard Munnik”</span><input type="text" name="contact" value="{{ brand.contact }}" maxlength="80" placeholder="your AddFlo administrator"></label>
     <div class="field">Logo
       <div style="display:flex;gap:12px;align-items:center"><img class="brand-logo lg" src="{{ url_for('brand_logo') }}" alt="Current logo" style="background:var(--surface-2)">
         <input type="file" name="logo" accept=".png,.jpg,.jpeg,.svg,.webp"></div>

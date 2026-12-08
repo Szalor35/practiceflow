@@ -1,11 +1,11 @@
 {% extends 'base.html' %}
 {% from '_macros.html' import status_badge, due, person with context %}
-{% block title %}Tasks{% endblock %}
+{% block title %}{{ 'My work' if args.get('assignee') == 'me' else 'All tasks' }}{% endblock %}
 {% block content %}
 {% set mine = args.get('assignee') == 'me' %}
 <div class="topbar">
-  <div><h1>{{ 'My work' if mine else 'Tasks' }}</h1>
-    <div class="muted">{% if plate %}<b>{{ tasks|length }}</b> job{{ 's' if tasks|length != 1 }} waiting for you to action{% else %}{{ tasks|length }} task{{ 's' if tasks|length != 1 }}{% endif %}{% if period and period != 'all' %} · {{ period_label(period) }}{% endif %}{% if tasks|length >= 1000 %} (first 1000 shown — narrow your filters){% endif %}</div></div>
+  <div><h1>{{ 'My work' if mine else 'All tasks' }}</h1>
+    <div class="muted">{% if plate %}<b>{{ total }}</b> job{{ 's' if total != 1 }} waiting for you to action{% else %}{{ total }} task{{ 's' if total != 1 }}{% endif %}{% if period and period != 'all' %} · {{ period_label(period) }}{% endif %}{% if total >= 1000 and not plate %} (first 1000 – narrow your filters){% endif %}</div></div>
   <div class="actions">
     <a class="btn" href="{{ url_for('tasks_export', **args) }}">Export CSV</a>
     <a class="btn primary" href="{{ url_for('task_new') }}">+ New task</a>
@@ -36,9 +36,19 @@
     {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if args.get('client') == c.id|string }}>{{ c.name }}</option>{% endfor %}</select>
   <label class="check"><input type="checkbox" name="overdue" value="1" {{ 'checked' if args.get('overdue') }}> Overdue only</label>
   <select name="sort" aria-label="Sort"><option value="due">Sort: due date</option><option value="client" {{ 'selected' if args.get('sort')=='client' }}>Sort: client</option><option value="status" {{ 'selected' if args.get('sort')=='status' }}>Sort: status</option><option value="updated" {{ 'selected' if args.get('sort')=='updated' }}>Sort: recently updated</option></select>
+  <input type="hidden" name="group" value="{{ group }}">
   <button class="btn">Filter</button>
-  <a class="btn" href="{{ url_for('tasks') }}">Reset</a>
+  <a class="btn" href="{{ url_for('tasks', assignee='me', status='open', period='all') if mine else url_for('tasks') }}">Reset</a>
 </form>
+{% set qs = args.to_dict() %}{% set _ = qs.pop('page', None) %}{% set _ = qs.pop('group', None) %}
+<div class="list-tools">
+  <div class="seg-toggle" role="group" aria-label="Group by">
+    <span class="small muted">Group by</span>
+    <a class="{{ 'on' if group == 'due' }}" href="{{ url_for('tasks', group='due', **qs) }}">Due date</a>
+    <a class="{{ 'on' if group == 'client' }}" href="{{ url_for('tasks', group='client', **qs) }}">Client</a>
+  </div>
+  {% if total > per_page %}<span class="small muted">Showing {{ (page - 1) * per_page + 1 }}–{{ [page * per_page, total]|min }} of {{ total }}</span>{% endif %}
+</div>
 
 <form method="post" action="{{ url_for('tasks_bulk') }}" id="bulk">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -49,36 +59,47 @@
     {% if g.user.is_manager %}<select name="assignee_id" aria-label="Reassign"><option value="">Reassign to…</option><option value="none">Unassigned</option>{% for u in users %}<option value="{{ u.id }}">{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
     <button class="btn primary sm">Apply</button>
   </div>
-  <div class="card flush"><div class="table-wrap"><table>
+  <div class="card flush"><div class="table-wrap tall"><table class="task-table">
     <thead><tr>
       <th style="width:30px"><input type="checkbox" aria-label="Select all" id="selall"></th>
-      <th>Task</th><th>Client</th>{% if plate %}<th>Your next step</th>{% endif %}<th class="hide-sm">Division</th><th class="hide-sm">Month</th><th>Assignee</th><th>Due</th><th>Status</th><th class="hide-sm">Quick update</th>
+      <th>Client · job</th>{% if plate %}<th>Your next step</th>{% endif %}<th class="hide-sm">Division</th><th class="hide-sm">Month</th><th>Assignee</th><th>Due</th><th>Status</th><th class="hide-sm"><span class="sr-only">Quick update</span></th>
     </tr></thead>
-    <tbody>
-    {% for t in tasks %}
-      <tr class="{{ 'is-overdue' if t.is_overdue(today) }}">
+    {% for key, rows in groups %}
+    <tbody class="grp">
+      <tr class="grp-head"><td colspan="10"><button type="button" class="grp-toggle" aria-expanded="true">▾ <b>{{ key }}</b> <span class="tag">{{ rows|length }}</span></button></td></tr>
+    {% for t in rows %}
+      <tr class="grp-row {{ 'is-overdue' if t.is_overdue(today) }}">
         <td><input type="checkbox" name="ids" value="{{ t.id }}" aria-label="Select {{ t.title }}" class="rowsel"></td>
-        <td><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a>
+        <td>{% if group == 'client' %}<a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a>
+          {% else %}<a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a>
+          <div class="cell-sub">{% if t.client %}{{ t.title }}{% else %}Internal{% endif %}</div>{% endif %}
           {% if t.priority == 'high' %} <span class="badge prio-high">High</span>{% endif %}
           {% set cp = t.checklist_progress %}{% if cp %}<div class="cell-sub">Checklist {{ cp[0] }}/{{ cp[1] }}</div>{% endif %}</td>
-        <td>{% if t.client %}<a href="{{ url_for('client_detail', client_id=t.client.id) }}">{{ t.client.name }}</a>{% else %}<span class="muted">Internal</span>{% endif %}</td>
         {% if plate %}<td>{% if t.returned %}<span class="badge overdue">↩ {{ t.next_step }}</span>{% else %}{{ t.next_step }}{% endif %}{% if t.next_actor in ('Manager', 'Partner') %} <span class="tag">{{ t.next_actor|lower }} review</span>{% endif %}</td>{% endif %}
         <td class="hide-sm"><span class="tag">{{ t.division.name }}</span></td>
-        <td class="hide-sm num">{{ t.period }}</td>
+        <td class="hide-sm">{{ period_label(t.period) }}</td>
         <td>{{ person(t.assignee) }}</td>
         <td>{{ due(t) }}</td>
         <td>{{ status_badge(t) }}</td>
         <td class="hide-sm">{% if can_edit_task(t) %}
-          <select form="qs-{{ t.id }}" name="status" aria-label="Change status" onchange="document.getElementById('qs-{{ t.id }}').submit()">
+          <select class="mini" form="qs-{{ t.id }}" name="status" aria-label="Quick update: change status" title="Quick update" onchange="document.getElementById('qs-{{ t.id }}').submit()">
             {% for k, l in STATUSES %}<option value="{{ k }}" {{ 'selected' if k == t.status }}>{{ l }}</option>{% endfor %}
           </select>{% endif %}</td>
       </tr>
-    {% else %}
-      <tr><td colspan="10" class="empty">{% if plate %}Nothing on your plate right now – jobs appear here as soon as they reach a step you need to action.{% else %}No tasks match these filters.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
+    {% else %}
+    <tbody><tr><td colspan="10" class="empty">{% if plate %}Nothing on your plate right now – jobs appear here as soon as they reach a step you need to action.{% else %}No tasks match these filters.{% endif %}</td></tr></tbody>
+    {% endfor %}
   </table></div></div>
 </form>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a class="btn sm" href="{{ url_for('tasks', page=page - 1, group=group, **qs) }}">← Previous</a>{% endif %}
+  <span class="small muted">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a class="btn sm" href="{{ url_for('tasks', page=page + 1, group=group, **qs) }}">Next →</a>{% endif %}
+</nav>
+{% endif %}
 {% for t in tasks if can_edit_task(t) %}
 <form id="qs-{{ t.id }}" method="post" action="{{ url_for('task_status', task_id=t.id) }}" hidden>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
@@ -92,6 +113,12 @@
   function upd() { const n = boxes.filter(b => b.checked).length; bar.classList.toggle('show', n > 0); cnt.textContent = n + ' selected'; }
   boxes.forEach(b => b.addEventListener('change', upd));
   document.getElementById('selall').addEventListener('change', e => { boxes.forEach(b => b.checked = e.target.checked); upd(); });
+  // collapse / expand a group
+  document.querySelectorAll('.grp-toggle').forEach(btn => btn.addEventListener('click', () => {
+    const body = btn.closest('tbody'), open = btn.getAttribute('aria-expanded') === 'true';
+    body.classList.toggle('collapsed', open); btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+    btn.firstChild.textContent = open ? '▸ ' : '▾ ';
+  }));
 })();
 </script>
 {% endblock %}

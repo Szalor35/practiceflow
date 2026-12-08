@@ -516,6 +516,27 @@ def close_jobs_of_removed_services() -> int:
     return n
 
 
+def upcoming_jobs(client: Client, from_period: str, months: int = 24) -> list[dict]:
+    """For each active service job of a client: the next month it opens (or why it never will)."""
+    out = []
+    y0, m0 = parse_period(from_period)
+    for svc in ClientService.query.filter_by(client_id=client.id, active=True).all():
+        tpl = svc.template
+        if not tpl or not tpl.active:
+            continue
+        nxt = None
+        for k in range(months):
+            y, m = add_months(y0, m0, k)
+            p = f"{y:04d}-{m:02d}"
+            if tpl.applies_to(y, m, client, svc.frequency):
+                exists = Task.query.filter_by(service_id=svc.id, period=p).first()
+                if not exists or k > 0:
+                    nxt = p
+                    break
+        out.append({"template": tpl, "service": svc, "next": nxt})
+    return sorted(out, key=lambda r: (r["next"] or "9999-99", r["template"].name))
+
+
 def pipeline_columns(template: TaskTemplate, tasks):
     """Group tasks into kanban columns: 'Not started' + one per stage."""
     defs = template.stage_defs
@@ -1014,6 +1035,9 @@ def wb_trainee_week(trainee, week_end: date) -> dict:
     acc, ann, pay, tax, oth = (total(s) for s in ("accounting", "annual", "payroll", "tax", "other"))
     capacity = (trainee.wb_hours_week if trainee.wb_hours_week is not None else 40.0) - leave_hours
     plan = acc + ann + pay + tax + oth + review_hours + unbill_hours
+    # suggested hours of work rows that have no typed hours yet (typed hours replace the suggestion)
+    suggested_open = sum(r["suggested"] or 0 for sec in sections.values() for r in sec
+                         if r.get("planned") is None and not r.get("grey"))
     return {
         "trainee": trainee, "week_end": week_end, "week_start": week_start, "sections": sections,
         "review": review, "review_hours": review_hours, "unbillable": unbill, "unbillable_hours": unbill_hours,
@@ -1021,6 +1045,10 @@ def wb_trainee_week(trainee, week_end: date) -> dict:
         "totals": {"accounting": acc, "annual": ann, "payroll": pay, "tax": tax, "other": oth},
         "capacity": capacity, "plan": plan, "free": capacity - plan,
         "suggested": sum(r["suggested"] or 0 for s in sections.values() for r in s),
+        # Month ahead: hours typed on work, suggestions still to plan, and free time counting both
+        "work_planned": acc + ann + pay + tax + oth,
+        "suggested_open": suggested_open,
+        "free_outlook": capacity - plan - suggested_open,
     }
 
 

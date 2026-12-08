@@ -124,6 +124,24 @@
   });
 })();
 </script>
+<script>
+// "Show empty stages": off by default, remembered per person in this browser
+(function () {
+  const key = 'addflo-show-empty-{{ g.user.id if g.user else 0 }}';
+  let on = false;
+  try { on = localStorage.getItem(key) === '1'; } catch (e) {}
+  document.body.classList.toggle('show-empty', on);
+  document.querySelectorAll('[data-empty-toggle]').forEach(cb => {
+    cb.checked = on;
+    cb.addEventListener('change', () => {
+      on = cb.checked;
+      document.body.classList.toggle('show-empty', on);
+      document.querySelectorAll('[data-empty-toggle]').forEach(o => { o.checked = on; });
+      try { localStorage.setItem(key, on ? '1' : '0'); } catch (e) {}
+    });
+  });
+})();
+</script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

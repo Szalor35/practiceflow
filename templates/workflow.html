@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from '_macros.html' import due, person with context %}
+{% from '_macros.html' import due, person, empty_toggle with context %}
 {% block title %}{{ division.name }}{% endblock %}
 {% block content %}
 <div class="topbar">
@@ -14,47 +14,8 @@
 {% else %}
 {% if templates|length > 1 %}
 <div class="tabs" role="tablist">
-  {% for tp in templates %}<a role="tab" class="tab {{ 'active' if tp.id == tpl.id }}" href="{{ url_for('workflow', division_id=division.id, t=tp.id, show=show) }}">{{ tp.name }} <span class="tag">{{ counts[tp.id] }}</span></a>{% endfor %}
+  {% for tp in templates %}<a role="tab" class="tab {{ 'active' if tp.id == tpl.id }} {{ 'is-empty' if not counts[tp.id] and tp.id != tpl.id }}" href="{{ url_for('workflow', division_id=division.id, t=tp.id, show=show) }}">{{ tp.name }} <span class="tag">{{ counts[tp.id] }}</span></a>{% endfor %}
 </div>
-{% endif %}
-
-{% if overview and summary %}
-<section class="card flush" style="margin-bottom:14px">
-  <div class="card-head" style="padding:14px 16px 0"><h2>Outstanding by trainee</h2><span class="small muted">Open {{ tpl.name|lower }} jobs, all months · click a number to filter</span></div>
-  <div class="table-wrap"><table class="wl-table">
-    <thead><tr><th>Trainee</th><th class="right">Open</th><th class="right">Not started</th><th class="right">With trainee</th><th class="right">Review notes</th><th class="right">With manager</th><th class="right">With partner</th><th class="right">With client</th><th class="right">Overdue</th></tr></thead>
-    <tbody>
-    {% set base = {'division_id': division.id, 't': tpl.id, '_anchor': 'jobs'} %}
-    {% macro cell(n, uid, action='', state='', badge='') -%}
-      {%- if n -%}<a href="{{ url_for('workflow', assignee=uid, action=action or None, state=state or None, **base) }}"
-        {%- if badge %} class="badge {{ badge }}"{% endif %} title="Show these clients">{{ '↩ ' if state == 'returned' }}{{ '⚠ ' if state == 'overdue' }}{{ n }}</a>
-      {%- else %}{{ '0' if state == 'overdue' else '–' }}{% endif -%}
-    {%- endmacro %}
-    {% for r in summary %}{% set uid = r.user.id if r.user else 'none' %}
-      <tr>
-        <td>{{ person(r.user) }}</td>
-        <td class="right num">{{ cell(r.open, uid) }}</td>
-        <td class="right num">{{ cell(r.not_started, uid, state='not_started') }}</td>
-        <td class="right num">{{ cell(r.Trainee, uid, action='Trainee') }}</td>
-        <td class="right num">{{ cell(r.returned, uid, state='returned', badge='overdue') }}</td>
-        <td class="right num">{{ cell(r.Manager, uid, action='Manager') }}</td>
-        <td class="right num">{{ cell(r.Partner, uid, action='Partner') }}</td>
-        <td class="right num">{{ cell(r.Client, uid, action='Client') }}</td>
-        <td class="right num">{{ cell(r.overdue, uid, state='overdue', badge='overdue') }}</td>
-      </tr>
-    {% endfor %}
-      <tr style="font-weight:650"><td>Total</td>
-        <td class="right num">{{ cell(summary|sum(attribute='open'), '') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='not_started'), '', state='not_started') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='Trainee'), '', action='Trainee') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='returned'), '', state='returned') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='Manager'), '', action='Manager') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='Partner'), '', action='Partner') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='Client'), '', action='Client') }}</td>
-        <td class="right num">{{ cell(summary|sum(attribute='overdue'), '', state='overdue') }}</td></tr>
-    </tbody>
-  </table></div>
-</section>
 {% endif %}
 
 {% if drill %}
@@ -88,12 +49,13 @@
   <select name="action" aria-label="Waiting on"><option value="">Waiting on anyone</option>{% for a in ['Trainee','Manager','Partner','Client'] %}<option value="{{ a }}" {{ 'selected' if args.get('action') == a }}>Waiting on {{ a|lower }}</option>{% endfor %}</select>
   {% if overview %}<select name="assignee" aria-label="Trainee"><option value="">All trainees</option><option value="me" {{ 'selected' if args.get('assignee')=='me' }}>Me</option><option value="none" {{ 'selected' if args.get('assignee')=='none' }}>Unassigned</option>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if args.get('assignee') == u.id|string }}>{{ u.display_name }}</option>{% endfor %}</select>{% endif %}
   <button class="btn">Filter</button>
+  {{ empty_toggle() }}
   <span class="small muted">{{ tpl.schedule_text }}</span>
 </form>
 
 <div class="kanban">
   {% for col in columns %}
-  <section class="kcol" aria-label="{{ col.name }}" data-index="{{ col.index }}" data-kind="{{ col.kind }}" data-name="{{ col.name }}">
+  <section class="kcol {{ 'col-empty' if not col.tasks }}" aria-label="{{ col.name }}" data-index="{{ col.index }}" data-kind="{{ col.kind }}" data-name="{{ col.name }}">
     <header><span class="kname">{% if col.kind == 'client' %}<span class="dot s-awaiting_client" title="Waiting on client"></span>{% elif col.kind in ('review', 'partner') %}<span class="dot s-review" title="Review"></span>{% elif loop.last %}<span class="dot s-completed" title="Done"></span>{% elif col.index < 0 %}<span class="dot s-not_started"></span>{% else %}<span class="dot s-in_progress"></span>{% endif %}{{ col.name }}</span><span class="kcount">{{ col.tasks|length }}</span></header>
     <div class="kcards">
     {% for t in col.tasks %}
@@ -114,6 +76,45 @@
   </section>
   {% endfor %}
 </div>
+
+{% if overview and summary %}
+<details class="card flush trainee-table" style="margin-top:16px"{% if args.get('trainees') %} open{% endif %}>
+  <summary class="card-head" style="padding:14px 16px"><h2 style="margin:0">Outstanding by trainee</h2><span class="small muted">Open {{ tpl.name|lower }} jobs, all months · click a number to list those clients</span></summary>
+  <div class="table-wrap"><table class="wl-table">
+    <thead><tr><th>Trainee</th><th class="right">Open</th><th class="right">Not started</th><th class="right">With trainee</th><th class="right">Review notes</th><th class="right">With manager</th><th class="right">With partner</th><th class="right">With client</th><th class="right">Overdue</th></tr></thead>
+    <tbody>
+    {% set base = {'division_id': division.id, 't': tpl.id, '_anchor': 'jobs'} %}
+    {% macro cell(n, uid, action='', state='', badge='') -%}
+      {%- if n -%}<a href="{{ url_for('workflow', assignee=uid, action=action or None, state=state or None, **base) }}"
+        {%- if badge %} class="badge {{ badge }}"{% endif %} title="Show these clients">{{ '↩ ' if state == 'returned' }}{{ '⚠ ' if state == 'overdue' }}{{ n }}</a>
+      {%- else %}{{ '0' if state == 'overdue' else '–' }}{% endif -%}
+    {%- endmacro %}
+    {% for r in summary %}{% set uid = r.user.id if r.user else 'none' %}
+      <tr>
+        <td>{{ person(r.user) }}</td>
+        <td class="right num">{{ cell(r.open, uid) }}</td>
+        <td class="right num">{{ cell(r.not_started, uid, state='not_started') }}</td>
+        <td class="right num">{{ cell(r.Trainee, uid, action='Trainee') }}</td>
+        <td class="right num">{{ cell(r.returned, uid, state='returned', badge='overdue') }}</td>
+        <td class="right num">{{ cell(r.Manager, uid, action='Manager') }}</td>
+        <td class="right num">{{ cell(r.Partner, uid, action='Partner') }}</td>
+        <td class="right num">{{ cell(r.Client, uid, action='Client') }}</td>
+        <td class="right num">{{ cell(r.overdue, uid, state='overdue', badge='overdue') }}</td>
+      </tr>
+    {% endfor %}
+      <tr style="font-weight:650"><td>Total</td>
+        <td class="right num">{{ cell(summary|sum(attribute='open'), '') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='not_started'), '', state='not_started') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='Trainee'), '', action='Trainee') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='returned'), '', state='returned') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='Manager'), '', action='Manager') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='Partner'), '', action='Partner') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='Client'), '', action='Client') }}</td>
+        <td class="right num">{{ cell(summary|sum(attribute='overdue'), '', state='overdue') }}</td></tr>
+    </tbody>
+  </table></div>
+</details>
+{% endif %}
 {% endif %}
 {% endblock %}
 {% block scripts %}
@@ -123,8 +124,8 @@
   const csrf = '{{ csrf_token }}';
   let card = null;
   document.querySelectorAll('.kcard[draggable="true"]').forEach(c => {
-    c.addEventListener('dragstart', e => { card = c; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
-    c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.querySelectorAll('.kcol').forEach(k => k.classList.remove('drop')); });
+    c.addEventListener('dragstart', e => { card = c; c.classList.add('dragging'); document.body.classList.add('dragging-card'); e.dataTransfer.effectAllowed = 'move'; });
+    c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.body.classList.remove('dragging-card'); document.querySelectorAll('.kcol').forEach(k => k.classList.remove('drop')); });
   });
   document.querySelectorAll('.kanban .kcol').forEach(col => {
     col.addEventListener('dragover', e => { if (card) { e.preventDefault(); col.classList.add('drop'); } });

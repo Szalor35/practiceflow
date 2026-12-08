@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Staff & access{% endblock %}
 {% block content %}
-<div class="topbar"><div><h1>Staff & access</h1><div class="muted">Anyone with a company Google account can sign in and gets the <b>Trainee</b> role. Promote managers and set divisions here.</div></div></div>
+<div class="topbar"><div><h1>Staff & access</h1><div class="muted">Anyone with a company Google account can sign in and gets the <b>Trainee</b> role. Promote managers and set divisions here. People outside the firm can sign in only once you add them below.</div></div></div>
 <section class="card" style="margin-bottom:16px">
   <h2>Roles</h2>
   <ul class="small muted" style="margin:0;padding-left:18px">
@@ -15,7 +15,7 @@
   <thead><tr><th>Person</th><th>Role</th><th>Division</th><th>Active</th><th class="hide-sm">Last sign-in</th><th></th></tr></thead>
   <tbody>{% for u in users %}
     <tr>
-      <td>{% if u.picture %}<img class="avatar sm" src="{{ u.picture }}" alt="" referrerpolicy="no-referrer">{% endif %} <b>{{ u.display_name }}</b><div class="cell-sub">{{ u.email }}</div></td>
+      <td>{% if u.picture %}<img class="avatar sm" src="{{ u.picture }}" alt="" referrerpolicy="no-referrer">{% endif %} <b>{{ u.display_name }}</b>{% if outside(u) %} <span class="tag">Outside the firm</span>{% endif %}<div class="cell-sub">{{ u.email }}</div></td>
       <td><select form="u{{ u.id }}" name="role" aria-label="Role">{% for r in roles %}<option value="{{ r }}" {{ 'selected' if u.role == r }}>{{ ROLE_LABELS[r] }}</option>{% endfor %}</select></td>
       <td><select form="u{{ u.id }}" name="division_id" aria-label="Division"><option value="">All / none</option>{% for d in divisions %}<option value="{{ d.id }}" {{ 'selected' if u.division_id == d.id }}>{{ d.name }}</option>{% endfor %}</select></td>
       <td><input form="u{{ u.id }}" type="checkbox" name="active" {{ 'checked' if u.active }} aria-label="Active"></td>
@@ -24,15 +24,16 @@
     </tr>{% endfor %}</tbody>
 </table></div></div>
 <form method="post" class="card" style="margin-top:16px;max-width:900px">
-  <h2>Pre-add a staff member</h2>
-  <p class="help" style="margin-top:-6px">Optional – lets you assign work before their first sign-in.</p>
+  <h2>Add a person</h2>
+  <p class="help" style="margin-top:-6px">Lets you assign work before their first sign-in. For someone outside the firm (another domain), tick “Outside the firm” – only that exact Google account can then sign in.</p>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="invite">
   <div class="form-grid" style="grid-template-columns:2fr 2fr 1fr 1.5fr auto;align-items:end">
-    <label class="field">Company email<input type="email" name="email" required></label>
+    <label class="field">Email<input type="email" name="email" required></label>
     <label class="field">Name<input type="text" name="name"></label>
     <label class="field">Role<select name="role">{% for r in roles %}<option value="{{ r }}">{{ ROLE_LABELS[r] }}</option>{% endfor %}</select></label>
     <label class="field">Division<select name="division_id"><option value="">—</option>{% for d in divisions %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></label>
     <div><button class="btn primary">Add</button></div>
   </div>
+  <label class="check" style="margin-top:8px"><input type="checkbox" name="outside"> Outside the firm (another email domain)</label>
 </form>
 {% endblock %}

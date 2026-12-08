@@ -1,10 +1,10 @@
 {% extends 'base.html' %}
-{% from '_macros.html' import status_badge, due, person, stacked_bar, status_legend, avatar with context %}
+{% from '_macros.html' import status_badge, due, person, stacked_bar, status_legend, avatar, empty_toggle with context %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
 <div class="topbar">
   <div>
-    <h1>{{ period_label(period) }} dashboard</h1>
+    <h1>{{ period_long(period) }} dashboard</h1>
     <div class="muted">Hello {{ g.user.display_name.split(' ')[0] }} — {% if g.user.is_trainee %}here's the work allocated to you.{% else %}{% for k, l in view_choices if k == (g.user.view_scope or ('all' if g.user.is_admin else 'mine')) %}showing <b>{{ l|lower }}</b>.{% endfor %}{% endif %}</div>
   </div>
   <form class="actions" method="get">
@@ -22,34 +22,27 @@
 </div>
 
 {% set qdiv = division_id or '' %}
-<div class="kpis">
-  <a class="kpi" href="{{ url_for('tasks', period=period, division=qdiv) }}">
-    <div class="label">Completed this month</div>
-    <div class="value">{{ pct }}%</div>
-    <div class="progress" style="margin:6px 0 4px"><div style="width:{{ pct }}%"></div></div>
-    <div class="sub">{{ counts.completed + counts.not_applicable }} of {{ total }} tasks</div>
-  </a>
-  <a class="kpi {{ 'alert' if overdue }}" href="{{ url_for('tasks', overdue=1, period='all', division=qdiv) }}">
-    <div class="label">{% if overdue %}⚠ {% endif %}Overdue (all months)</div>
-    <div class="value">{{ overdue|length }}</div>
-    <div class="sub">{{ 'Past due date and not done' if overdue else 'Nothing overdue 🎉' }}</div>
-  </a>
-  <a class="kpi" href="{{ url_for('tasks', period='all', status='open', division=qdiv, sort='due') }}">
-    <div class="label">Due in next 7 days</div>
-    <div class="value">{{ due_soon|length }}</div>
-    <div class="sub">Open tasks across all months</div>
-  </a>
-  <a class="kpi" href="{{ url_for('tasks', period=period, status='review', division=qdiv) }}">
-    <div class="label"><span class="dot s-review"></span>Waiting for review</div>
-    <div class="value">{{ counts.review }}</div>
-    <div class="sub">Ready for manager sign-off</div>
-  </a>
-  <a class="kpi" href="{{ url_for('tasks', period=period, status='awaiting_client', division=qdiv) }}">
-    <div class="label"><span class="dot s-awaiting_client"></span>Awaiting client</div>
-    <div class="value">{{ counts.awaiting_client }}</div>
-    <div class="sub">Blocked on client information</div>
-  </a>
-</div>
+{# ---- what needs action first: a card only when there is something to do ---- #}
+{% set actions = [] %}
+{% if counts.review %}{% set _ = actions.append(('review', 'Waiting for review', counts.review, 'Ready for manager or partner sign-off', url_for('tasks', period=period, status='review', division=qdiv))) %}{% endif %}
+{% if counts.awaiting_client %}{% set _ = actions.append(('client', 'Awaiting client', counts.awaiting_client, 'Blocked on client information', url_for('tasks', period=period, status='awaiting_client', division=qdiv))) %}{% endif %}
+{% if overdue %}{% set _ = actions.append(('overdue', 'Overdue', overdue|length, 'Past due date and not done (all months)', url_for('tasks', overdue=1, period='all', division=qdiv))) %}{% endif %}
+{% if due_soon %}{% set _ = actions.append(('soon', 'Due in next 7 days', due_soon|length, 'Open tasks across all months', url_for('tasks', period='all', status='open', division=qdiv, sort='due'))) %}{% endif %}
+<section class="card attention">
+  <div class="card-head"><h2>Needs your attention</h2>
+    {% set clear = [] %}{% if not overdue %}{% set _ = clear.append('Overdue 0') %}{% endif %}{% if not due_soon %}{% set _ = clear.append('Due in next 7 days 0') %}{% endif %}
+    {% if clear %}<span class="small muted">✓ All clear — {{ clear|join(' · ') }}</span>{% endif %}</div>
+  {% if actions %}
+  <div class="action-strip">
+    {% for kind, label, n, sub, href in actions %}
+    <a class="action-card a-{{ kind }}" href="{{ href }}"><div class="label"><span class="dot"></span>{{ label }}</div><div class="value">{{ n }}</div><div class="sub">{{ sub }}</div></a>
+    {% endfor %}
+  </div>
+  {% else %}<p class="muted" style="margin:0 0 6px">Nothing needs attention right now.</p>{% endif %}
+  <a class="done-line" href="{{ url_for('tasks', period=period, division=qdiv) }}">
+    <span>Completed this month</span><b class="num">{{ counts.completed + counts.not_applicable }} of {{ total }} tasks ({{ pct }}%)</b></a>
+  <div class="progress"><div style="width:{{ pct }}%"></div></div>
+</section>
 
 <div class="grid g-main">
   <div class="stack">
@@ -74,19 +67,23 @@
     </section>
     {% endif %}
 
+    {% if pipelines %}<div class="empty-toggle-row">{{ empty_toggle() }}</div>{% endif %}
     {% for p in pipelines if p.rows and (not division_id or p.division.id == division_id) %}
     <section class="card">
       <div class="card-head"><h2>{{ p.division.name }} – open jobs by stage</h2><a class="small" href="{{ url_for('workflow', division_id=p.division.id) }}">Open workflow →</a></div>
       {% for r in p.rows %}
-      <div class="pipe-row">
+      <div class="pipe-row {{ 'is-empty' if not r.open }}">
         <div><a class="cell-title" href="{{ url_for('workflow', division_id=p.division.id, t=r.template.id) }}">{{ r.template.name }}</a>
           <div class="cell-sub">{{ r.open }} open{% if r.overdue %} · <span class="badge overdue">⚠ {{ r.overdue }} overdue</span>{% endif %}</div></div>
-        <div class="pipe-stages">{% for name, n in r.stages %}<span class="chip {{ 'zero' if not n }}">{{ name }} <b>{{ n }}</b></span>{% endfor %}</div>
+        <div class="pipe-stages">{% for name, n in r.stages %}<a class="chip {{ 'zero is-empty' if not n }}" href="{{ url_for('workflow', division_id=p.division.id, t=r.template.id) }}">{{ name }} <b>{{ n }}</b></a>{% endfor %}</div>
       </div>
       {% endfor %}
+      {% set idle = p.rows|selectattr('open', 'equalto', 0)|map(attribute='template')|map(attribute='name')|list %}
+      {% if idle %}<div class="small muted hide-when-empty-shown idle-line">No open work: {{ idle|join(', ') }}</div>{% endif %}
     </section>
     {% endfor %}
 
+    {% if trend|sum(attribute='done') %}
     <section class="card">
       <div class="card-head"><h2>6-month completion trend</h2><span class="small muted">% of each month's tasks done</span></div>
       <div class="legend"><span><span class="dot s-completed"></span>Done on time</span><span><span class="dot s-awaiting_client"></span>Done late</span></div>
@@ -101,8 +98,9 @@
         </div>
         {% endfor %}
       </div>
-      <div class="trend-labels">{% for t in trend %}<div>{{ period_label(t.period)[:3] }} {{ t.period[2:4] }}</div>{% endfor %}</div>
+      <div class="trend-labels">{% for t in trend %}<div>{{ period_label(t.period) }}</div>{% endfor %}</div>
     </section>
+    {% endif %}
 
     {% if not g.user.is_trainee %}
     <section class="card flush">
@@ -126,15 +124,31 @@
   </div>
 
   <div class="stack">
-    {% if to_invoice is not none and (to_invoice or g.user.is_partner) %}
+    {# empty panels fold into one line #}
+    {% set nothing = [] %}
+    {% if to_invoice is not none and not to_invoice and g.user.is_partner %}{% set _ = nothing.append('To invoice') %}{% endif %}
+    {% if not my_tasks %}{% set _ = nothing.append('My work') %}{% endif %}
+    {% if not to_review and not g.user.is_trainee %}{% set _ = nothing.append('Reviews') %}{% endif %}
+    {% if not overdue %}{% set _ = nothing.append('Overdue') %}{% endif %}
+    {% if nothing %}
+    <section class="card all-clear">
+      <div><b>✓ Nothing waiting on you</b> <span class="muted">for: {{ nothing|join(', ') }}</span></div>
+      {% if 'To invoice' in nothing and not g.user.gtasks_refresh_token %}
+      <form method="post" action="{{ url_for('gtasks_connect') }}" style="margin-top:8px"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn sm">Connect Google Tasks</button> <span class="help">for invoice reminders in Gmail</span></form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if to_invoice %}
     <section class="card">
-      <div class="card-head"><h2>To invoice</h2>{% if to_invoice %}<span class="badge">{{ to_invoice|length }}</span>{% endif %}</div>
+      <div class="card-head"><h2>To invoice</h2><span class="badge">{{ to_invoice|length }}</span></div>
       <ul class="list">
       {% for r in to_invoice %}
         <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=r.task.id) }}">{{ r.task.client.name if r.task.client else r.task.title }}</a>
             <div class="cell-sub">{{ r.task.title }} · in finalisation since {{ r.created_at|dt }}{% if r.google_task_id %} · in Google Tasks{% endif %}</div></div>
           <form method="post" action="{{ url_for('invoice_done', rem_id=r.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn sm" title="Marks 'Invoice client' as done on the job and in Google Tasks">Invoiced ✓</button></form></li>
-      {% else %}<li class="empty">Nothing to invoice right now.</li>{% endfor %}
+      {% endfor %}
       </ul>
       <div class="small" style="margin-top:8px">
         {% if g.user.gtasks_refresh_token %}
@@ -161,36 +175,40 @@
     </section>
     {% endif %}
 
+    {% if my_tasks %}
     <section class="card">
       <div class="card-head"><h2>My work to action</h2><a class="small" href="{{ url_for('tasks', assignee='me', status='open', period='all') }}">All →</a></div>
       <ul class="list">
       {% for t in my_tasks %}
         <li><span class="dot s-{{ t.status }}" title="{{ t.status_label }}"></span>
-          <div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.title }}</a><div class="cell-sub">{{ t.client.name if t.client else 'Internal' }}</div></div>
+          <div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id, back=request.full_path) }}">{{ t.client.name if t.client else t.title }}</a><div class="cell-sub">{{ t.title }}</div></div>
           <div class="small">{{ due(t) }}</div></li>
-      {% else %}<li class="empty">Nothing waiting for you to action.</li>{% endfor %}
+      {% endfor %}
       </ul>
     </section>
+    {% endif %}
 
     {% if to_review %}
     <section class="card">
       <div class="card-head"><h2>Waiting for my review</h2><span class="badge s-review"><span class="dot"></span>{{ to_review|length }}</span></div>
       <ul class="list">
       {% for t in to_review[:8] %}
-        <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.title }}</a><div class="cell-sub">{{ t.client.name if t.client else 'Internal' }} · {{ t.assignee.display_name if t.assignee else '' }}</div></div><div class="small">{{ due(t) }}</div></li>
+        <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.client.name if t.client else t.title }}</a><div class="cell-sub">{{ t.title }} · {{ t.assignee.display_name if t.assignee else '' }}</div></div><div class="small">{{ due(t) }}</div></li>
       {% endfor %}
       </ul>
     </section>
     {% endif %}
 
+    {% if overdue %}
     <section class="card">
       <div class="card-head"><h2>Overdue</h2>{% if overdue|length > 8 %}<a class="small" href="{{ url_for('tasks', overdue=1, period='all', division=qdiv) }}">All {{ overdue|length }} →</a>{% endif %}</div>
       <ul class="list">
       {% for t in overdue[:8] %}
-        <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.title }}</a><div class="cell-sub">{{ t.client.name if t.client else 'Internal' }} · {{ t.assignee.display_name if t.assignee else 'Unassigned' }}</div></div><div class="small">{{ due(t) }}</div></li>
-      {% else %}<li class="empty">Nothing overdue.</li>{% endfor %}
+        <li><div class="grow"><a class="cell-title" href="{{ url_for('task_detail', task_id=t.id) }}">{{ t.client.name if t.client else t.title }}</a><div class="cell-sub">{{ t.title }} · {{ t.assignee.display_name if t.assignee else 'Unassigned' }}</div></div><div class="small">{{ due(t) }}</div></li>
+      {% endfor %}
       </ul>
     </section>
+    {% endif %}
 
     <section class="card">
       <h2>Recent activity</h2>

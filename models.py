@@ -241,6 +241,13 @@ def add_months(year: int, month: int, n: int) -> tuple[int, int]:
 
 
 def period_label(p: str) -> str:
+    """Months are shown one way everywhere: 'Dec 2026'."""
+    y, m = parse_period(p)
+    return f"{calendar.month_abbr[m]} {y}"
+
+
+def period_long(p: str) -> str:
+    """Page headings: 'December 2026'."""
     y, m = parse_period(p)
     return f"{calendar.month_name[m]} {y}"
 
@@ -854,7 +861,8 @@ class Setting(db.Model):
 
 # Default branding (AddFlo). Colours can be changed under Manage -> Branding.
 # Colours taken from the Addfin logo: dark green-charcoal menu, the logo's mid green for buttons and links.
-BRAND_DEFAULTS = {"name": "AddFlo", "primary": "#1e2a22", "accent": "#357a38", "logo": ""}
+BRAND_DEFAULTS = {"name": "AddFlo", "primary": "#1e2a22", "accent": "#357a38", "logo": "",
+                  "contact": ""}  # who people ask for access (shown on the login page)
 
 
 def get_brand() -> dict:

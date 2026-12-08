@@ -38,3 +38,6 @@
     {% if a.is_image %}<img src="{{ url_for('attachment', att_id=a.id) }}" alt="{{ a.filename }}" loading="lazy">{% else %}<span class="att-file">📄 {{ a.filename|truncate(28) }}</span>{% endif %}</a>
 {% endfor %}</div>{% endif %}
 {%- endmacro %}
+{% macro empty_toggle() -%}
+<label class="check empty-toggle"><input type="checkbox" data-empty-toggle> Show empty stages</label>
+{%- endmacro %}

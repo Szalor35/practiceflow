@@ -345,7 +345,12 @@ def test_trainee_sees_only_allocated_work(app):
     assert c.get(f"/tasks/{other_id}").status_code == 403
     assert c.post(f"/tasks/{other_id}/action", data={"action": "comment", "comment": "x", "csrf_token": "tok"}).status_code == 403
     # task list + CSV only contain own jobs
-    html = c.get("/tasks?period=all").get_data(as_text=True)
+    html = ""
+    for page in range(1, 40):                                   # the list shows 50 per page
+        part = c.get(f"/tasks?period=all&page={page}").get_data(as_text=True)
+        html += part
+        if "Next →" not in part:
+            break
     assert f"/tasks/{my_id}?" in html and f"/tasks/{other_id}?" not in html
     csv_text = c.get("/tasks/export.csv?period=all").get_data(as_text=True)
     with app.app_context():
@@ -1545,3 +1550,41 @@ def test_old_audit_template_and_its_jobs_are_upgraded(app):
         assert by[("Manager review", "Manager review completed")] is True     # stage already passed
         assert by[("Finalisation", "Invoice Client")] is False
         db.session.delete(job); tpl.stages = old_stages; db.session.commit()
+
+
+def test_month_ahead_free_counts_suggested_hours(app):
+    """Free = capacity - (planned + suggested); typed hours replace the suggestion."""
+    from services import wb_trainee_week, wb_trainees
+    from models import week_ending
+    from datetime import timedelta
+    with app.app_context():
+        found = None
+        for u in wb_trainees():
+            for k in range(8):
+                b = wb_trainee_week(u, week_ending(date.today()) + timedelta(days=7 * k))
+                if b["suggested_open"] > 0:
+                    found = b; break
+            if found: break
+        assert found, "sample data should have suggested hours somewhere"
+        b = found
+        assert abs(b["free_outlook"] - (b["capacity"] - b["plan"] - b["suggested_open"])) < 1e-9
+        assert b["free_outlook"] < b["free"]
+
+
+def test_admin_can_invite_someone_outside_the_firm(app):
+    with app.app_context():
+        if not User.query.filter_by(email="admin@example.com").first():
+            db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
+    c = app.test_client(); login(c, "admin@example.com")
+    r = c.post("/users", data={"csrf_token": "tok", "action": "invite", "email": "helper@otherfirm.co.za", "role": "staff"},
+               follow_redirects=True)
+    assert "Outside the firm" in r.get_data(as_text=True)          # refused until ticked
+    with app.app_context():
+        assert not User.query.filter_by(email="helper@otherfirm.co.za").first()
+    r = c.post("/users", data={"csrf_token": "tok", "action": "invite", "email": "helper@otherfirm.co.za", "role": "staff",
+                               "outside": "on"}, follow_redirects=True)
+    assert "helper@otherfirm.co.za added" in r.get_data(as_text=True)
+    with app.app_context():
+        u = User.query.filter_by(email="helper@otherfirm.co.za").one()
+        assert u.active and u.role == "staff"
+        db.session.delete(u); db.session.commit()

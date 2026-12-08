@@ -31,6 +31,7 @@ from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from models import (
+    period_long,
     with_job_details,
     ENTITY_SHORT,
     ENTITY_TYPES,
@@ -76,6 +77,7 @@ from models import (
     utcnow,
 )
 from services import (
+    upcoming_jobs,
     close_jobs_for_service,
     close_jobs_of_removed_services,
     reopen_jobs_for_service,
@@ -386,6 +388,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         user.last_login = utcnow()
         db.session.commit()
 
+    def invited_outsiders_exist() -> bool:
+        domains = app.config["ALLOWED_DOMAINS"]
+        try:
+            return any(u.email.rsplit("@", 1)[-1] not in domains
+                       for u in User.query.filter_by(active=True).with_entities(User.email))
+        except Exception:  # noqa: BLE001
+            return False
+
     def find_or_create_user(email: str, name: str, picture: str | None):
         email = email.lower()
         user = User.query.filter_by(email=email).first()
@@ -486,6 +496,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "OPEN_STATUSES": OPEN_STATUSES,
             "PRIORITIES": PRIORITIES,
             "period_label": period_label,
+            "period_long": period_long,
             "today": today(),
             "can_edit_task": (lambda t: g.user is not None and can_edit_task(g.user, t)),
             "can_manage_task": (lambda t: g.user is not None and can_manage_task(g.user, t)),
@@ -560,7 +571,16 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.template_filter("dshort")
     def fmt_dshort(v):
-        return v.strftime("%d %b") if v else ""
+        # one date format everywhere (en-ZA): 25 Dec 2026
+        return v.strftime("%d %b %Y") if v else ""
+
+    @app.template_filter("zar")
+    def fmt_zar(v):
+        """Rand amounts, one format everywhere: R 13 000,00"""
+        if v is None or v == "":
+            return ""
+        txt = f"{float(v):,.2f}".replace(",", " ").replace(".", ",")
+        return "R " + txt
 
     # ------------------------------------------------------------------ auth
     @app.route("/login")
@@ -577,7 +597,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         session.pop("oauth_purpose", None)
         redirect_uri = url_for("auth_callback", _external=True)
         kwargs = {"prompt": "select_account"}
-        if len(app.config["ALLOWED_DOMAINS"]) == 1:
+        # Only hint the company domain when no outside people have been invited (they use other domains)
+        if len(app.config["ALLOWED_DOMAINS"]) == 1 and not invited_outsiders_exist():
             kwargs["hd"] = app.config["ALLOWED_DOMAINS"][0]
         return oauth.google.authorize_redirect(redirect_uri, **kwargs)
 
@@ -622,8 +643,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not domains:
             flash("Sign-in is disabled: ALLOWED_DOMAINS is not configured on the server.", "error")
             return redirect(url_for("login"))
-        if domain not in domains or hd not in domains:
-            flash("Please sign in with your company Google Workspace account.", "error")
+        company = domain in domains and hd in domains
+        # People outside the company domain may sign in only if an admin invited that exact address
+        invited = User.query.filter_by(email=email, active=True).first() if not company else None
+        if not company and not invited:
+            flash("Please sign in with your company Google Workspace account. No access? Contact "
+                  + (brand().get("contact") or "your AddFlo administrator") + ".", "error")
             return redirect(url_for("login"))
         user = find_or_create_user(email, info.get("name", ""), info.get("picture"))
         if not user.active:
@@ -800,9 +825,45 @@ def create_app(test_config: dict | None = None) -> Flask:
             items = my_plate(g.user, q.filter(Task.status.in_(OPEN_STATUSES)).all())[0]
         else:
             items = q.limit(1000).all()
+        # group by client or by due date (toggle), 50 rows a page
+        group = request.args.get("group") if request.args.get("group") in ("client", "due") else "due"
+        t0 = today()
+        cname = lambda t: (t.client.name if t.client else "~Internal").lower()
+        if group == "client":
+            items = sorted(items, key=lambda t: (cname(t), t.due_date is None, t.due_date or date.max))
+        elif request.args.get("sort", "due") == "due":
+            items = sorted(items, key=lambda t: (t.due_date is None, t.due_date or date.max, cname(t)))
+
+        def due_bucket(t):
+            if not t.due_date:
+                return "No due date"
+            if t.is_overdue(t0):
+                return "Overdue"
+            if t.due_date <= t0 + timedelta(days=7):
+                return "Due in the next 7 days"
+            if t.due_date <= t0 + timedelta(days=31):
+                return "Due in the next month"
+            return "Later"
+        per_page = 50
+        total = len(items)
+        pages = max(1, -(-total // per_page))
+        page = min(max(1, int_or_none(request.args.get("page")) or 1), pages)
+        shown = items[(page - 1) * per_page: page * per_page]
+        groups = []
+        for t in shown:
+            key = (t.client.name if t.client else "Internal") if group == "client" else due_bucket(t)
+            if not groups or groups[-1][0] != key:
+                groups.append((key, []))
+            groups[-1][1].append(t)
         return render_template(
             "tasks.html",
-            tasks=items,
+            tasks=shown,
+            groups=groups,
+            group=group,
+            total=total,
+            page=page,
+            pages=pages,
+            per_page=per_page,
             plate=plate,
             period=period,
             periods=available_periods(today()),
@@ -1290,7 +1351,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             key = t.template_id or f"adhoc-{t.title}"
             columns.setdefault(key, (t.division.sort_order, t.division.name, t.title))
         cols = sorted(columns.items(), key=lambda kv: kv[1])
-        clients_ = sorted({t.client for t in tasks_}, key=lambda c: c.name)
+        clients_ = sorted({t.client for t in tasks_}, key=lambda c: (c.name or "").lower())  # A–Z
         staged = []
         if division_id:
             staged = [tp for tp in TaskTemplate.query.filter_by(division_id=division_id, active=True)
@@ -1453,7 +1514,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         history = (scope_tasks(Task.query.filter_by(client_id=c.id), g.user) if g.user.is_trainee
                    else Task.query.filter_by(client_id=c.id)).order_by(
             Task.period.desc(), Task.due_date).limit(200).all()
+        upcoming = upcoming_jobs(c, current_period())
         return render_template("client_detail.html", client=c, templates=templates, services=services, history=history,
+                               upcoming=upcoming,
                                catalogue=catalogue, subscribed=subscribed, extras=extras, books_trainee=books_trainee,
                                books_manager=books_manager,
                                users=User.query.filter_by(active=True).order_by(User.name).all())
@@ -1671,8 +1734,12 @@ def create_app(test_config: dict | None = None) -> Flask:
             if f.get("action") == "invite":
                 email = f.get("email", "").strip().lower()
                 domains = app.config["ALLOWED_DOMAINS"]
-                if "@" not in email or (domains and email.rsplit("@", 1)[-1] not in domains):
-                    flash("Enter a valid company email address.", "error")
+                if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+                    flash("Enter a valid email address.", "error")
+                    return redirect(url_for("users"))
+                if domains and email.rsplit("@", 1)[-1] not in domains and f.get("outside") != "on":
+                    flash(f"{email} is outside {', '.join(domains)}. Tick “Outside the firm” to give this person "
+                          "access anyway.", "error")
                     return redirect(url_for("users"))
                 if User.query.filter_by(email=email).first():
                     flash("That person already has an account.", "error")
@@ -1698,7 +1765,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("users"))
         return render_template("users.html", users=User.query.order_by(User.active.desc(), User.name).all(),
                                divisions=Division.query.order_by(Division.sort_order, Division.name).all(),
-                               roles=ROLES)
+                               roles=ROLES,
+                               outside=lambda u: bool(app.config["ALLOWED_DOMAINS"])
+                               and u.email.rsplit("@", 1)[-1] not in app.config["ALLOWED_DOMAINS"])
 
     @app.route("/generate", methods=["GET", "POST"])
     @manager_required
@@ -1979,7 +2048,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         if request.method == "POST":
             f = request.form
             if f.get("action") == "reset":
-                for k in ("brand_name", "brand_primary", "brand_accent", "brand_logo"):
+                for k in ("brand_name", "brand_primary", "brand_accent", "brand_logo", "brand_contact"):
                     s = db.session.get(Setting, k)
                     if s:
                         db.session.delete(s)
@@ -1989,6 +2058,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             name = (f.get("name") or "").strip()[:60]
             if name:
                 set_setting("brand_name", name)
+            set_setting("brand_contact", (f.get("contact") or "").strip()[:80])
             for k in ("primary", "accent"):
                 v = (f.get(k) or "").strip()
                 if v and HEX.match(v):
@@ -2112,7 +2182,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not expected or not secrets.compare_digest(got, expected):
             abort(403)
         import gtasks
+        # back-fill: any job due this month that wasn't created yet (safe to repeat - existing jobs are skipped)
+        created = generate_tasks_for_period(current_period())
         out = send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url), brand()["name"])
+        out["jobs_created"] = created
         try:
             out["invoice_reminders"] = gtasks.push_pending(os.environ.get("APP_URL", request.host_url))
             out["invoiced_in_gmail"] = gtasks.sync_from_google()
