@@ -233,6 +233,7 @@ def _migrate(app):
         ("user", "gtasks_refresh_token", "TEXT"),
         ("user", "gtasks_list_id", "VARCHAR(200)"),
         ("user", "gtasks_connected_at", "TIMESTAMP"),
+        ("email_outbox", "stage", "VARCHAR(120) DEFAULT ''"),
         ("client", "pay_salaries", "BOOLEAN DEFAULT FALSE"),
         ("client", "salary_pay_day", "INTEGER"),
         ("client", "wages_frequency", "VARCHAR(10) DEFAULT ''"),
@@ -2223,9 +2224,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             if f.get("action") == "disconnect":
                 addflo_mailbox.disconnect(); db.session.commit()
                 flash("Mailbox disconnected. Notification emails are no longer sent from it.", "success")
-            elif f.get("action") == "check":
+            elif f.get("action") in ("check", "recheck"):
                 try:
-                    st = addflo_mailbox.fetch_replies(os.environ.get("APP_URL", request.host_url), brand()["name"])
+                    st = addflo_mailbox.fetch_replies(os.environ.get("APP_URL", request.host_url), brand()["name"],
+                                                      recheck=f.get("action") == "recheck")
+                    notify.send_pending(app_name=brand()["name"])
                     db.session.commit()
                     flash(f"Checked the mailbox: {st['comments']} reply(ies) added as comments, {st['ignored']} ignored.", "success")
                 except Exception as exc:  # noqa: BLE001
@@ -2241,8 +2244,11 @@ def create_app(test_config: dict | None = None) -> Flask:
                 flash(f"Test email to {g.user.email}: " + ("sent ✓" if st["sent"] else "not sent – see the log below"),
                       "success" if st["sent"] else "error")
             return redirect(url_for("email_settings"))
+        from models import InboundReply
         recent = EmailOutbox.query.order_by(EmailOutbox.id.desc()).limit(40).all()
+        replies = InboundReply.query.order_by(InboundReply.id.desc()).limit(40).all()
         return render_template("email_settings.html", box=addflo_mailbox.address(), connected=addflo_mailbox.connected(),
+                               replies=replies,
                                smtp=mail_configured(), recent=recent,
                                example=addflo_mailbox.reply_address(123) if addflo_mailbox.address() else "")
 

@@ -1690,7 +1690,7 @@ def test_email_replies_become_comments(app, monkeypatch):
         tid, trainee = t.id, t.assignee.email
         addr = mb.reply_address(tid)
         # strangers can't post
-        assert mb.apply_reply("someone@outside.com", tid, "hello").startswith("ignored")
+        assert mb.apply_reply("someone@outside.com", tid, "hello").startswith("not added")
     # simulate Gmail: one reply in the inbox from the trainee, tagging a manager
     msg = {"id": "m1", "payload": {"headers": [{"name": "From", "value": f"Trainee <{trainee}>"},
                                                {"name": "To", "value": addr}],
@@ -1746,3 +1746,49 @@ def test_emails_go_out_from_the_mailbox_with_a_reply_address(app, monkeypatch):
             db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
     c = app.test_client(); login(c, "admin@example.com")
     assert "Connect mailbox" in c.get("/email").get_data(as_text=True)
+
+
+
+def test_tagged_trainee_reply_lands_on_the_review_stage(app, monkeypatch):
+    """A manager tags the trainee in a comment on Manager review; the trainee's email reply (or in-app reply)
+    goes into that same Manager review section, though trainees can't otherwise comment there."""
+    import base64
+    import addflo_mailbox as mb
+    from models import InboundReply, TaskUpdate
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["in_progress", "not_started"])).all()
+                 if t.assignee and t.reviewer and t.assignee.is_trainee and any(s["kind"] == "review" for s in t.stage_defs))
+        ridx = next(i for i, s in enumerate(t.stage_defs) if s["kind"] == "review")
+        rname, tid = t.stage_defs[ridx]["name"], t.id
+        trainee, manager = t.assignee, t.reviewer
+        assert not t.can_comment_on_stage(trainee, ridx)
+        db.session.add(TaskUpdate(task_id=tid, user_id=manager.id, stage=rname,
+                                  comment=f"@{trainee.display_name} test please review"))
+        mb.save_connection("addflo@example.com", "refresh-token"); db.session.commit()
+        t = db.session.get(Task, tid)
+        assert t.can_comment_on_stage(trainee, ridx)          # tagged there -> may answer there
+        addr, temail = mb.reply_address(tid, ridx), trainee.email
+        assert mb.parse_reply_address(addr) == (tid, ridx)
+    msg = {"id": "r-melanie", "payload": {"headers": [{"name": "From", "value": temail}, {"name": "To", "value": addr}],
+                                          "mimeType": "text/plain",
+                                          "body": {"data": base64.urlsafe_b64encode(b"Reviewed, all fine").decode()}}}
+    def fake_api(method, path, token, **kw):
+        if path == "/labels":
+            return {"labels": [{"name": mb.LABEL, "id": "L1"}]}
+        if path == "/messages":
+            return {"messages": [{"id": "r-melanie"}]}
+        if path == "/messages/r-melanie":
+            return msg
+        return {}
+    monkeypatch.setattr(mb, "_access_token", lambda: "tok")
+    monkeypatch.setattr(mb, "_api", fake_api)
+    with app.app_context():
+        mb._set("mailbox_label", ""); db.session.commit()
+        st = mb.fetch_replies("https://addflo.test")
+        assert st["comments"] == 1
+        last = TaskUpdate.query.filter_by(task_id=tid).order_by(TaskUpdate.id.desc()).first()
+        assert last.stage == rname and last.comment.startswith("Reviewed, all fine")
+        log = InboundReply.query.filter_by(gmail_id="r-melanie").one()
+        assert log.added and rname in log.result
+        assert mb.fetch_replies("https://addflo.test")["comments"] == 0   # never added twice
+        mb.disconnect(); db.session.commit()

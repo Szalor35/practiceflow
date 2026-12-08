@@ -128,7 +128,8 @@ def _email(task: Task, app_url: str, lines: list[str], comment: str, notes: list
 
 def queue_job_event(task: Task, actor: User, action: str, before_person_id: int | None, comment: str = "",
                     notes: list[str] | None = None, app_url: str = "", app_name: str = "AddFlo",
-                    before_stage: str | None = None, before_status: str | None = None) -> list[EmailOutbox]:
+                    before_stage: str | None = None, before_status: str | None = None,
+                    stage: str | None = None) -> list[EmailOutbox]:
     """Work out who should hear about this action and add one email per person to the outbox."""
     notes = [n.strip() for n in (notes or []) if n and n.strip()]
     comment = (comment or "").strip()
@@ -165,6 +166,7 @@ def queue_job_event(task: Task, actor: User, action: str, before_person_id: int 
                             reply_hint=addflo_mailbox.connected())
         subject = f"[{app_name}] {_job_name(task)}: {p['subject']}"
         row = EmailOutbox(to_email=u.email, user_id=u.id, task_id=task.id, kind=",".join(p["kinds"]),
+                          stage=(stage if stage is not None else (task.stage or ""))[:120],
                           subject=subject[:300], body_text=text, body_html=html, status="pending")
         db.session.add(row)
         rows.append(row)
@@ -191,8 +193,14 @@ def send_pending(limit: int = 50, retry_failed: bool = False, app_name: str = "A
         db.session.commit()
         return stats
     if use_mailbox:   # the connected AddFlo mailbox: replies come back as comments
+        def stage_idx(r):
+            t = r.task
+            if not t or not r.stage:
+                return None
+            return next((i for i, st in enumerate(t.stage_defs) if st["name"] == r.stage), None)
         results = addflo_mailbox.send_many([{"to": r.to_email, "subject": r.subject, "text": r.body_text,
-                                             "html": r.body_html, "task_id": r.task_id} for r in rows], app_name)
+                                             "html": r.body_html, "task_id": r.task_id, "stage_idx": stage_idx(r)}
+                                            for r in rows], app_name)
     else:             # plain SMTP (MAIL_SERVER settings)
         results = send_many([(r.to_email, r.subject, r.body_text, r.body_html) for r in rows])
     for r, (ok, err) in zip(rows, results):

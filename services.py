@@ -653,7 +653,7 @@ def stage_action(user: User, task: Task, action: str, comment: str = "", notes: 
         if not comment:
             raise StageError("Write a comment first.")
         idx = target if target is not None and 0 <= target < len(defs) else task.stage_index
-        if not task.can_work_on_stage(user, idx):
+        if not task.can_comment_on_stage(user, idx):
             raise StageError("Only the manager or partner can comment on this stage.")
         _log(task, user, comment, defs[idx]["name"] if idx >= 0 else None)
         return "Comment added."

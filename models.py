@@ -657,6 +657,19 @@ class Task(db.Model):
             return False
         return defs[idx]["kind"] not in ("review", "partner")
 
+    def can_comment_on_stage(self, user, idx: int) -> bool:
+        """Comment on a stage: whoever may work on it, plus anyone @mentioned in that stage's comments (so a
+        trainee tagged on a review stage can answer there - ticking it stays with the reviewer)."""
+        if self.can_work_on_stage(user, idx):
+            return True
+        defs = self.stage_defs
+        if not (0 <= idx < len(defs)) or user is None:
+            return False
+        from notify import find_mentions
+        name = defs[idx]["name"]
+        return any(u.stage == name and u.comment and "@" in u.comment
+                   and any(m.id == user.id for m in find_mentions(u.comment)) for u in self.updates)
+
     @property
     def open_review_notes(self):
         return [n for n in self.review_notes if not n.cleared_at]
@@ -902,6 +915,7 @@ class EmailOutbox(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), index=True)
     task_id = db.Column(db.Integer, db.ForeignKey("task.id"), index=True)
     kind = db.Column(db.String(30), default="")  # your_turn / comment / mention / review_notes
+    stage = db.Column(db.String(120), default="")  # the stage the email is about - a reply is added there
     subject = db.Column(db.String(300), nullable=False)
     body_text = db.Column(db.Text, default="")
     body_html = db.Column(db.Text, default="")
@@ -912,4 +926,20 @@ class EmailOutbox(db.Model):
     sent_at = db.Column(db.DateTime)
 
     user = db.relationship("User")
+    task = db.relationship("Task")
+
+
+class InboundReply(db.Model):
+    """Every email reply AddFlo read from its mailbox, and what it did with it (shown on Manage -> Email)."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    gmail_id = db.Column(db.String(64), index=True)
+    from_email = db.Column(db.String(255), default="")
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"))
+    stage = db.Column(db.String(120), default="")
+    result = db.Column(db.String(300), default="")
+    added = db.Column(db.Boolean, default=False)
+    snippet = db.Column(db.String(300), default="")
+    received_at = db.Column(db.DateTime, default=utcnow)
+
     task = db.relationship("Task")

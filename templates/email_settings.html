@@ -14,6 +14,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
           <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="test"><button class="btn">Send me a test email</button></form>
           <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="check"><button class="btn">Check for replies now</button></form>
+          <form method="post" title="Look again at replies from the last 14 days, including ones that weren't added before"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="recheck"><button class="btn">Re-check the last 14 days</button></form>
           <form method="post" onsubmit="return confirm('Disconnect the mailbox? Notification emails stop until it is connected again.')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="disconnect"><button class="btn">Disconnect</button></form>
         </div>
       {% else %}
@@ -28,6 +29,19 @@
           <div><button class="btn primary">Connect mailbox</button></div>
         </form>
       {% endif %}
+    </section>
+
+    <section class="card flush">
+      <div class="card-head" style="padding:14px 16px 0"><h2>Replies received</h2><span class="small muted">emailed replies and what AddFlo did with them</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>When</th><th>From</th><th>Job</th><th>Reply</th><th>Result</th></tr></thead>
+        <tbody>{% for r in replies %}
+          <tr><td class="small">{{ r.received_at|dt }}</td><td class="small">{{ r.from_email }}</td>
+            <td>{% if r.task %}<a href="{{ url_for('task_detail', task_id=r.task_id) }}">{{ r.task.client.name if r.task.client else r.task.title }}</a>{% endif %}</td>
+            <td class="small">{{ r.snippet|truncate(80) }}</td>
+            <td>{% if r.added %}<span class="badge s-completed"><span class="dot"></span>{{ r.result }}</span>{% else %}<span class="badge overdue">{{ r.result }}</span>{% endif %}</td></tr>
+        {% else %}<tr><td colspan="5" class="empty">No replies yet.</td></tr>{% endfor %}</tbody>
+      </table></div>
     </section>
 
     <section class="card flush">

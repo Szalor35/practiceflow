@@ -122,7 +122,7 @@
             {% for u in comments|reverse %}
               <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment|mentions }}</div>{{ attachments(u) }}</div>
             {% endfor %}
-            {% if applies and task.can_work_on_stage(g.user, i) %}
+            {% if applies and task.can_comment_on_stage(g.user, i) %}
             <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">
               {{ hidden_inputs }}<input type="hidden" name="action" value="comment"><input type="hidden" name="target" value="{{ i }}">
               <input type="text" name="comment" placeholder="Comment on “{{ s.name }}”" aria-label="Comment on {{ s.name }}">
@@ -130,7 +130,7 @@
               {{ file_input() }}
             </form>
             {% endif %}
-            {% if applies and not task.can_work_on_stage(g.user, i) and s.kind in ('review', 'partner') %}<div class="small muted">Only the {{ 'partner' if s.kind == 'partner' else 'manager' }} (or partner) comments on this stage.</div>{% endif %}
+            {% if applies and not task.can_comment_on_stage(g.user, i) and s.kind in ('review', 'partner') %}<div class="small muted">Only the {{ 'partner' if s.kind == 'partner' else 'manager' }} (or partner) comments on this stage.</div>{% endif %}
           </div>
         </details>
       </li>
