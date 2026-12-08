@@ -457,17 +457,14 @@ dl.props dd { margin: 0; }
 
 /* ---- "Show empty stages" (off by default) ---- */
 body:not(.show-empty) .is-empty { display: none !important; }
+/* empty kanban columns are hidden; they come back while a card is being dragged so it can be dropped there */
+body:not(.show-empty):not(.dragging-card) .kanban .kcol.col-empty { display: none; }
+.kanban-hidden { margin: -4px 0 10px; }
+body.show-empty .kanban-hidden { display: none; }
 body.show-empty .hide-when-empty-shown { display: none !important; }
 .empty-toggle-row { display: flex; justify-content: flex-end; margin: -6px 0 -4px; }
 .idle-line { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 4px; }
-/* empty kanban columns collapse to a slim strip (still a drop target); they open while a card is dragged */
-body:not(.show-empty):not(.dragging-card) .kanban .kcol.col-empty { width: 54px; min-width: 54px; }
-body:not(.show-empty):not(.dragging-card) .kanban .kcol.col-empty header { writing-mode: vertical-rl; transform: rotate(180deg); justify-content: flex-end;
-  border-bottom: 0; padding: 12px 10px; min-height: 180px; color: var(--text-2); font-weight: 500; }
-body:not(.show-empty):not(.dragging-card) .kanban .kcol.col-empty .kcards,
-body:not(.show-empty):not(.dragging-card) .kanban .kcol.col-empty .kname .dot { display: none; }
-body:not(.show-empty):not(.dragging-card) .kanban { grid-auto-columns: auto; }
-body:not(.show-empty):not(.dragging-card) .kanban .kcol:not(.col-empty) { width: 240px; }
+
 
 /* ---- dashboard: what needs action first ---- */
 .attention { margin-bottom: 16px; }

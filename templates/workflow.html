@@ -14,7 +14,7 @@
 {% else %}
 {% if templates|length > 1 %}
 <div class="tabs" role="tablist">
-  {% for tp in templates %}<a role="tab" class="tab {{ 'active' if tp.id == tpl.id }} {{ 'is-empty' if not counts[tp.id] and tp.id != tpl.id }}" href="{{ url_for('workflow', division_id=division.id, t=tp.id, show=show) }}">{{ tp.name }} <span class="tag">{{ counts[tp.id] }}</span></a>{% endfor %}
+  {% for tp in templates %}<a role="tab" class="tab {{ 'active' if tp.id == tpl.id }}" href="{{ url_for('workflow', division_id=division.id, t=tp.id, show=show) }}">{{ tp.name }} <span class="tag">{{ counts[tp.id] }}</span></a>{% endfor %}
 </div>
 {% endif %}
 
@@ -53,6 +53,9 @@
   <span class="small muted">{{ tpl.schedule_text }}</span>
 </form>
 
+{% set empty_cols = columns|rejectattr('tasks')|map(attribute='name')|list %}
+{% if empty_cols|length == columns|length %}<div class="card empty kanban-hidden">No {{ tpl.name|lower }} jobs match these filters.</div>
+{% elif empty_cols %}<div class="small muted kanban-hidden">Hidden (no jobs): {{ empty_cols|join(', ') }} – they appear while you drag a card, or tick “Show empty stages”.</div>{% endif %}
 <div class="kanban">
   {% for col in columns %}
   <section class="kcol {{ 'col-empty' if not col.tasks }}" aria-label="{{ col.name }}" data-index="{{ col.index }}" data-kind="{{ col.kind }}" data-name="{{ col.name }}">
@@ -124,7 +127,7 @@
   const csrf = '{{ csrf_token }}';
   let card = null;
   document.querySelectorAll('.kcard[draggable="true"]').forEach(c => {
-    c.addEventListener('dragstart', e => { card = c; c.classList.add('dragging'); document.body.classList.add('dragging-card'); e.dataTransfer.effectAllowed = 'move'; });
+    c.addEventListener('dragstart', e => { card = c; c.classList.add('dragging'); setTimeout(() => document.body.classList.add('dragging-card'), 0); e.dataTransfer.effectAllowed = 'move'; });
     c.addEventListener('dragend', () => { c.classList.remove('dragging'); document.body.classList.remove('dragging-card'); document.querySelectorAll('.kcol').forEach(k => k.classList.remove('drop')); });
   });
   document.querySelectorAll('.kanban .kcol').forEach(col => {
