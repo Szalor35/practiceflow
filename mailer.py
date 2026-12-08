@@ -42,3 +42,33 @@ def send_email(to: str, subject: str, text: str, html: str | None = None) -> tup
         return True, ""
     except Exception as exc:  # noqa: BLE001 - report any SMTP failure in the log
         return False, str(exc)[:500]
+
+
+def send_many(messages: list[tuple[str, str, str, str | None]]) -> list[tuple[bool, str]]:
+    """Send several (to, subject, text, html) emails over one SMTP connection. Returns one result per message."""
+    if not messages:
+        return []
+    if not mail_configured():
+        return [(False, "Email not configured (MAIL_SERVER not set) – logged only")] * len(messages)
+    out = []
+    try:
+        port = int(os.environ.get("MAIL_PORT", "587"))
+        with smtplib.SMTP(os.environ["MAIL_SERVER"], port, timeout=15) as s:
+            s.starttls(context=ssl.create_default_context())
+            if os.environ.get("MAIL_USERNAME"):
+                s.login(os.environ["MAIL_USERNAME"], os.environ.get("MAIL_PASSWORD", ""))
+            for to, subject, text, html in messages:
+                msg = EmailMessage()
+                msg["Subject"], msg["To"] = subject, to
+                msg["From"] = os.environ.get("MAIL_FROM") or os.environ.get("MAIL_USERNAME", "")
+                msg.set_content(text)
+                if html:
+                    msg.add_alternative(html, subtype="html")
+                try:
+                    s.send_message(msg)
+                    out.append((True, ""))
+                except Exception as exc:  # noqa: BLE001
+                    out.append((False, str(exc)[:500]))
+    except Exception as exc:  # noqa: BLE001 - connection / login failed: all of them failed
+        out += [(False, str(exc)[:500])] * (len(messages) - len(out))
+    return out

@@ -892,3 +892,24 @@ class InvoiceReminder(db.Model):
 
     task = db.relationship("Task")
     partner = db.relationship("User")
+
+
+class EmailOutbox(db.Model):
+    """Every notification email (comments, reviews, @mentions): kept for the record and retried if sending failed."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    to_email = db.Column(db.String(255), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), index=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("task.id"), index=True)
+    kind = db.Column(db.String(30), default="")  # your_turn / comment / mention / review_notes
+    subject = db.Column(db.String(300), nullable=False)
+    body_text = db.Column(db.Text, default="")
+    body_html = db.Column(db.Text, default="")
+    status = db.Column(db.String(10), default="pending", index=True)  # pending / sent / failed / logged
+    tries = db.Column(db.Integer, default=0)
+    error = db.Column(db.Text, default="")
+    created_at = db.Column(db.DateTime, default=utcnow)
+    sent_at = db.Column(db.DateTime)
+
+    user = db.relationship("User")
+    task = db.relationship("Task")

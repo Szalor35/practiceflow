@@ -75,7 +75,7 @@
     {% for n in task.review_notes|reverse %}
       <li class="{{ 'cleared' if n.cleared_at else 'open' }}">
         <div class="small muted">{{ n.stage }} · round {{ n.round }} · {{ n.raised_by.display_name if n.raised_by else '' }} · {{ n.created_at|dt }}</div>
-        <div class="note-text">{{ n.text }}</div>
+        <div class="note-text">{{ n.text|mentions }}</div>
         {% if n.cleared_at %}
           <div class="note-resp">✓ {{ n.response }} <span class="muted small">— {{ n.cleared_by.display_name if n.cleared_by else '' }}, {{ n.cleared_at|dt }}</span></div>
         {% elif 'clear_note' in actions %}
@@ -120,7 +120,7 @@
             </form>
             {% endif %}
             {% for u in comments|reverse %}
-              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment }}</div>{{ attachments(u) }}</div>
+              <div class="scomment"><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %} <span class="muted small">{{ u.created_at|dt }}</span><div>{{ u.comment|mentions }}</div>{{ attachments(u) }}</div>
             {% endfor %}
             {% if applies and task.can_work_on_stage(g.user, i) %}
             <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="note-form">

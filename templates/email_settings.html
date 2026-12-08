@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% block title %}Email{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Email</h1>
+  <div class="muted">AddFlo emails people when a job lands on their plate (ready for review, sent back with review notes, client responded), when someone comments on a job they're on, and when they're @mentioned. Replies to those emails become comments on the job.</div></div></div>
+
+<div class="grid g-main">
+  <div class="stack">
+    <section class="card">
+      <h2>AddFlo mailbox</h2>
+      {% if connected %}
+        <p><b>✓ Connected:</b> {{ box }}</p>
+        <p class="help">Emails are sent from this mailbox. Each email has its own reply address, e.g. <code>{{ example }}</code> – Gmail delivers it to the same mailbox, and AddFlo adds replies from staff as comments on the right job (checked every 5 minutes). Other mail in the mailbox is left alone.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="test"><button class="btn">Send me a test email</button></form>
+          <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="check"><button class="btn">Check for replies now</button></form>
+          <form method="post" onsubmit="return confirm('Disconnect the mailbox? Notification emails stop until it is connected again.')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="disconnect"><button class="btn">Disconnect</button></form>
+        </div>
+      {% else %}
+        <p>{% if box %}<b>⚠ {{ box }} needs to be connected again</b> (access was removed in Google).{% else %}No mailbox connected yet{% if smtp %} – emails go out through the SMTP settings, and replies can't come back as comments{% else %} – <b>no emails are sent</b>; they are only listed below{% endif %}.{% endif %}</p>
+        <ol class="help" style="padding-left:18px">
+          <li>Create a mailbox for AddFlo in Google Workspace, e.g. <b>addflo@{{ (g.user.email.split('@')[1]) }}</b> (or use an existing shared one).</li>
+          <li>Click Connect and sign in <b>as that mailbox</b> (not as yourself). Allow AddFlo to send email and read/label messages.</li>
+        </ol>
+        <form method="post" action="{{ url_for('mailbox_connect') }}" class="form-grid" style="grid-template-columns:1fr auto;align-items:end;max-width:560px">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="field">Mailbox address<input type="email" name="email" placeholder="addflo@{{ g.user.email.split('@')[1] }}" value="{{ box }}"></label>
+          <div><button class="btn primary">Connect mailbox</button></div>
+        </form>
+      {% endif %}
+    </section>
+
+    <section class="card flush">
+      <div class="card-head" style="padding:14px 16px 0"><h2>Recent emails</h2><span class="small muted">last 40</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th></tr></thead>
+        <tbody>{% for r in recent %}
+          <tr><td class="small">{{ r.created_at|dt }}</td><td class="small">{{ r.to_email }}</td>
+            <td>{% if r.task_id %}<a href="{{ url_for('task_detail', task_id=r.task_id) }}">{{ r.subject }}</a>{% else %}{{ r.subject }}{% endif %}</td>
+            <td>{% if r.status == 'sent' %}<span class="badge s-completed"><span class="dot"></span>Sent</span>{% elif r.status == 'failed' %}<span class="badge overdue" title="{{ r.error }}">Failed – retrying</span>{% elif r.status == 'logged' %}<span class="badge" title="{{ r.error }}">Not sent (no mailbox)</span>{% else %}<span class="badge">Waiting</span>{% endif %}</td></tr>
+        {% else %}<tr><td colspan="4" class="empty">No notification emails yet.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+  </div>
+  <div class="stack">
+    <section class="card">
+      <h2>Who gets an email</h2>
+      <ul class="small" style="padding-left:18px;margin:0">
+        <li><b>Your turn:</b> the person who must take the next step – the manager when a job is ready for review, the trainee when it's sent back with review notes, the partner at partner review.</li>
+        <li><b>@mentions:</b> type <b>@</b> in any comment and pick a name; that person is emailed the comment.</li>
+        <li><b>Comments:</b> the trainee, manager and partner on the job.</li>
+        <li>Nobody is emailed about their own action, and one action sends at most one email per person.</li>
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

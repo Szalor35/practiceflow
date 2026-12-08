@@ -16,6 +16,7 @@ import click
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import (
+    jsonify,
     Flask,
     Response,
     abort,
@@ -485,6 +486,16 @@ def create_app(test_config: dict | None = None) -> Flask:
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         return resp
 
+    def mention_people():
+        """Everyone who can be @mentioned (active staff), for the comment boxes."""
+        return [{"name": u.display_name, "handle": u.email.split("@", 1)[0].lower(), "role": u.role_label}
+                for u in User.query.filter_by(active=True).order_by(User.name).all()]
+
+    @app.route("/people/mentions.json")
+    @login_required
+    def mention_people_json():
+        return jsonify(mention_people())
+
     @app.context_processor
     def inject():
         return {
@@ -574,6 +585,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         # one date format everywhere (en-ZA): 25 Dec 2026
         return v.strftime("%d %b %Y") if v else ""
 
+    @app.template_filter("mentions")
+    def fmt_mentions(v):
+        from markupsafe import Markup
+        import notify
+        return Markup(notify.render_mentions(v or ""))
+
     @app.template_filter("zar")
     def fmt_zar(v):
         """Rand amounts, one format everywhere: R 13 000,00"""
@@ -626,6 +643,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         nxt = session.get("next")
         if session.get("oauth_purpose") == "gtasks" and g.user:
             return gtasks_callback()
+        if session.get("oauth_purpose") == "mailbox" and g.user and g.user.is_admin:
+            return mailbox_callback()
         try:
             token = oauth.google.authorize_access_token()
         except Exception as exc:  # noqa: BLE001 - surface any OAuth failure to the user
@@ -992,6 +1011,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             else:
                 flash("This job follows a workflow – use the stage buttons on the job page.", "error")
                 return redirect(url_for("task_detail", task_id=t.id))
+        before_person = t.next_person_id
         if new_status != old:
             t.status = new_status
             if new_status in DONE_STATUSES:
@@ -1004,7 +1024,9 @@ def create_app(test_config: dict | None = None) -> Flask:
                                   old_status=old if new_status != old else None,
                                   new_status=new_status if new_status != old else None, comment=comment))
         t.updated_at = utcnow()
+        notify_job(t, "status" if new_status != old else "comment", before_person, comment)
         db.session.commit()
+        send_notifications()
         flash(f"“{t.title}” updated to {t.status_label}." if new_status != old else "Note added.", "success")
         return redirect(back)
 
@@ -1021,6 +1043,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         action, comment = f.get("action", ""), f.get("comment", "")
         if action == "comment" and files and not comment.strip():
             comment = "📎 Attached " + ", ".join(fs.filename for fs in files)
+        before_person = t.next_person_id
         try:
             msg = stage_action(g.user, t, action, comment=comment,
                                notes=f.get("notes", "").splitlines(), note_id=int_or_none(f.get("note_id")),
@@ -1033,9 +1056,28 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash(str(exc), "error")
             return redirect(back)
         after_stage_change(t)
+        notify_job(t, action, before_person, comment, f.get("notes", "").splitlines())
         db.session.commit()
+        send_notifications()
         flash(msg, "success")
         return redirect(back)
+
+    def notify_job(t, action, before_person, comment, notes=None):
+        """Queue the emails for this action (who's turn it is now, @mentions, comments)."""
+        import notify
+        try:
+            notify.queue_job_event(t, g.user, action, before_person, comment=comment, notes=notes,
+                                   app_url=os.environ.get("APP_URL", request.host_url), app_name=brand()["name"])
+        except Exception as exc:  # noqa: BLE001 - a notification problem must never block the work itself
+            app.logger.warning("Could not queue notifications: %s", exc)
+
+    def send_notifications():
+        import notify
+        try:
+            notify.send_pending(app_name=brand()["name"])
+        except Exception as exc:  # noqa: BLE001 - retried by the daily run
+            app.logger.warning("Notification emails not sent yet: %s", exc)
+            db.session.rollback()
 
     def after_stage_change(t):
         """Side effects of a job changing stage: the partner's invoice reminder (Google Tasks)."""
@@ -1090,16 +1132,19 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(403)
         f = request.form
         target = int_or_none(f.get("target"))
+        before_person = t.next_person_id
+        notes = [n for n in f.get("notes", "").splitlines() if n.strip()]
         try:
             if target is None:
                 raise StageError("Unknown stage.")
-            msg = move_to_stage(g.user, t, target, comment=f.get("comment", "").strip(),
-                                notes=[n for n in f.get("notes", "").splitlines() if n.strip()])
+            msg = move_to_stage(g.user, t, target, comment=f.get("comment", "").strip(), notes=notes)
         except StageError as exc:
             db.session.rollback()
             return {"ok": False, "error": str(exc)}, 400
         after_stage_change(t)
+        notify_job(t, "send_back" if notes else "move", before_person, f.get("comment", "").strip(), notes)
         db.session.commit()
+        send_notifications()
         flash(f"{t.client.name if t.client else t.title}: {msg}", "success")
         return {"ok": True, "message": msg}
 
@@ -2163,6 +2208,93 @@ def create_app(test_config: dict | None = None) -> Flask:
     def app_url():
         return os.environ.get("APP_URL") or request.host_url if request else os.environ.get("APP_URL", "")
 
+    # ------------------------------------------------------------------ email (the AddFlo mailbox)
+    @app.route("/email", methods=["GET", "POST"])
+    @admin_required
+    def email_settings():
+        import addflo_mailbox
+        import notify
+        from mailer import mail_configured
+        from models import EmailOutbox
+        f = request.form
+        if request.method == "POST":
+            if f.get("action") == "disconnect":
+                addflo_mailbox.disconnect(); db.session.commit()
+                flash("Mailbox disconnected. Notification emails are no longer sent from it.", "success")
+            elif f.get("action") == "check":
+                try:
+                    st = addflo_mailbox.fetch_replies(os.environ.get("APP_URL", request.host_url), brand()["name"])
+                    db.session.commit()
+                    flash(f"Checked the mailbox: {st['comments']} reply(ies) added as comments, {st['ignored']} ignored.", "success")
+                except Exception as exc:  # noqa: BLE001
+                    db.session.rollback()
+                    flash(f"Couldn't read the mailbox: {exc}", "error")
+            elif f.get("action") == "test":
+                db.session.add(EmailOutbox(to_email=g.user.email, user_id=g.user.id, kind="test",
+                                           subject=f"[{brand()['name']}] Test email",
+                                           body_text="This is a test from AddFlo. Notification emails will look like this.",
+                                           body_html="<p>This is a test from AddFlo. Notification emails will look like this.</p>"))
+                db.session.commit()
+                st = notify.send_pending(app_name=brand()["name"])
+                flash(f"Test email to {g.user.email}: " + ("sent ✓" if st["sent"] else "not sent – see the log below"),
+                      "success" if st["sent"] else "error")
+            return redirect(url_for("email_settings"))
+        recent = EmailOutbox.query.order_by(EmailOutbox.id.desc()).limit(40).all()
+        return render_template("email_settings.html", box=addflo_mailbox.address(), connected=addflo_mailbox.connected(),
+                               smtp=mail_configured(), recent=recent,
+                               example=addflo_mailbox.reply_address(123) if addflo_mailbox.address() else "")
+
+    @app.route("/email/connect", methods=["POST"])
+    @admin_required
+    def mailbox_connect():
+        import addflo_mailbox
+        session["oauth_purpose"] = "mailbox"
+        hint = (request.form.get("email") or "").strip().lower()
+        return oauth.google.authorize_redirect(
+            url_for("auth_callback", _external=True), scope=f"openid email {addflo_mailbox.SCOPES}",
+            access_type="offline", prompt="consent select_account", **({"login_hint": hint} if hint else {}))
+
+    def mailbox_callback():
+        import addflo_mailbox
+        session.pop("oauth_purpose", None)
+        try:
+            token = oauth.google.authorize_access_token()
+        except Exception as exc:  # noqa: BLE001
+            app.logger.warning("Mailbox connect failed: %s", exc)
+            flash("Connecting the mailbox didn't work: " + oauth_error_message(exc), "error")
+            return redirect(url_for("email_settings"))
+        email = ((token.get("userinfo") or {}).get("email") or "").lower()
+        granted = token.get("scope") or ""
+        if not email or "gmail.send" not in granted or "gmail.modify" not in granted or not token.get("refresh_token"):
+            flash("Google didn't give AddFlo access to that mailbox – try again and allow sending and reading email.", "error")
+            return redirect(url_for("email_settings"))
+        domains = app.config["ALLOWED_DOMAINS"]
+        if domains and email.rsplit("@", 1)[-1] not in domains:
+            flash(f"Use a mailbox on your firm's domain ({', '.join(domains)}), not {email}.", "error")
+            return redirect(url_for("email_settings"))
+        addflo_mailbox.save_connection(email, token["refresh_token"])
+        db.session.commit()
+        flash(f"Connected {email}. Notification emails are sent from it, and replies become comments.", "success")
+        return redirect(url_for("email_settings"))
+
+    @app.route("/cron/mail", methods=["POST"])
+    def cron_mail():
+        """Every few minutes (Cloud Scheduler, header X-Cron-Token): send waiting emails, turn replies into comments."""
+        expected = os.environ.get("CRON_TOKEN", "")
+        if not expected or not secrets.compare_digest(request.headers.get("X-Cron-Token", ""), expected):
+            abort(403)
+        import addflo_mailbox
+        import notify
+        out = {"sent": notify.send_pending(limit=200, retry_failed=True, app_name=brand()["name"])}
+        try:
+            out["replies"] = addflo_mailbox.fetch_replies(os.environ.get("APP_URL", request.host_url), brand()["name"])
+            out["sent_after_replies"] = notify.send_pending(app_name=brand()["name"])
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            app.logger.warning("Reading the mailbox failed: %s", exc)
+            out["replies"] = {"error": str(exc)[:200]}
+        return out
+
     @app.route("/reminders", methods=["GET", "POST"])
     @manager_required
     def reminders():
@@ -2195,6 +2327,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         created = generate_tasks_for_period(current_period())
         out = send_deadline_reminders(today(), os.environ.get("APP_URL", request.host_url), brand()["name"])
         out["jobs_created"] = created
+        import notify
+        out["notification_emails"] = notify.send_pending(limit=500, retry_failed=True)
         try:
             out["invoice_reminders"] = gtasks.push_pending(os.environ.get("APP_URL", request.host_url))
             out["invoiced_in_gmail"] = gtasks.sync_from_google()

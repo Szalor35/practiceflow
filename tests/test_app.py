@@ -1602,3 +1602,130 @@ def test_checklist_autosave_returns_progress(app):
     assert r.status_code == 200 and r.json["ok"] and r.json["done"] == len(idxs) and r.json["current_open"] == 0
     with app.app_context():
         assert all(i["done"] for i in db.session.get(Task, tid).checklist if i.get("stage") == stage)
+
+
+def test_notifications_and_mentions(app):
+    """Emails go to whoever's turn it is, to @mentioned people and to the people on the job for comments."""
+    from models import EmailOutbox, Client, ClientService, Service
+    from notify import find_mentions, render_mentions
+    from services import generate_tasks_for_period
+    with app.app_context():
+        assert [u.email for u in find_mentions("@Aisha Patel please check")] == ["aisha.patel@example.com"]
+        assert [u.email for u in find_mentions("thanks @kabelo.molefe!")] == ["kabelo.molefe@example.com"]
+        assert find_mentions("email me at someone@example.com") == []
+        assert 'class="mention">@Aisha Patel</span>' in render_mentions("ask @Aisha Patel <b>now</b>")
+        assert "<b>" not in render_mentions("<b>x</b>")                       # comments stay escaped
+        comp = Service.query.filter_by(name="Compilation").one()
+        kab = User.query.filter_by(email="kabelo.molefe@example.com").first()
+        meg = User.query.filter_by(email="megan.smith@example.com").first()
+        riaan = User.query.filter_by(email="riaan.venter@example.com").first()
+        c = Client(name="Notify Co", code="NOTE1", year_end_month=2, deadline_day=25, active=True, partner_id=riaan.id)
+        db.session.add(c); db.session.flush()
+        cs = ClientService(client_id=c.id, template_id=comp.templates[0].id, assignee_id=kab.id, reviewer_id=meg.id)
+        db.session.add(cs); db.session.commit()
+        generate_tasks_for_period("2027-03", service_ids=[cs.id])
+        t = Task.query.filter_by(client_id=c.id).one()
+        tid, kab_id, meg_id, riaan_id = t.id, kab.id, meg.id, riaan.id
+        review_idx = next(i for i, s in enumerate(t.stage_defs) if s["kind"] == "review")
+    mails = lambda: {(r.user_id, r.kind) for r in EmailOutbox.query.filter_by(task_id=tid).all()}
+    k = app.test_client(); login(k, "kabelo.molefe@example.com")
+    m = app.test_client(); login(m, "megan.smith@example.com")
+    move = lambda cl, target, **d: cl.post(f"/tasks/{tid}/move", data=dict(d, csrf_token="tok", target=target))
+    # manager puts the job on manager review -> nobody else's turn yet? it's the manager's own turn: no self-email
+    r = move(m, review_idx, comment="ready"); assert r.status_code == 200, r.get_data(as_text=True)[:300]
+    with app.app_context():
+        assert (meg_id, "your_turn") not in mails()
+    # manager sends it back with notes -> trainee gets the review notes
+    assert move(m, review_idx - 1, notes="Fix the cash flow").status_code == 200
+    with app.app_context():
+        assert (kab_id, "review_notes") in mails()
+        row = EmailOutbox.query.filter_by(task_id=tid, user_id=kab_id).first()
+        assert "Fix the cash flow" in row.body_text and row.status == "logged"   # no mailbox in tests: logged only
+    # trainee comments and tags the partner -> partner: mention; manager: comment; trainee: nothing
+    k.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": 0,
+                                         "comment": "@Riaan Venter can you look at the going concern note?"})
+    with app.app_context():
+        got = mails()
+        assert any(u == riaan_id and "mention" in kind for u, kind in got)      # one email, even if also on the job
+        assert (meg_id, "comment") in got
+        assert not any(u == kab_id and kind in ("comment", "mention") for u, kind in got)
+    assert k.get("/people/mentions.json").json[0]["name"]
+
+
+def test_email_replies_become_comments(app, monkeypatch):
+    import base64
+    import addflo_mailbox as mb
+    from models import EmailOutbox, TaskUpdate
+    # reply addresses carry a signature, so other jobs' addresses can't be guessed
+    with app.app_context():
+        mb.save_connection("addflo@example.com", "refresh-token"); db.session.commit()
+        a = mb.reply_address(42)
+        assert a.startswith("addflo+job42.") and a.endswith("@example.com")
+        assert mb.task_from_address(a) == 42
+        assert mb.task_from_address(a.replace("job42", "job43")) is None
+    # only the new text of a reply is kept
+    body = "Done, see the updated recon.\n\nThanks\n\nOn Mon, 7 Dec 2026 at 09:00, AddFlo <addflo@example.com> wrote:\n> old text"
+    assert mb.clean_reply(body) == "Done, see the updated recon.\n\nThanks"
+    assert mb.clean_reply("Fine\n-- \nAisha Patel\nTrainee") == "Fine"
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["in_progress"])).all()
+                 if t.stage_defs and t.assignee and t.current_stage and t.current_stage["kind"] == "")
+        tid, trainee = t.id, t.assignee.email
+        addr = mb.reply_address(tid)
+        # strangers can't post
+        assert mb.apply_reply("someone@outside.com", tid, "hello").startswith("ignored")
+    # simulate Gmail: one reply in the inbox from the trainee, tagging a manager
+    msg = {"id": "m1", "payload": {"headers": [{"name": "From", "value": f"Trainee <{trainee}>"},
+                                               {"name": "To", "value": addr}],
+                                   "mimeType": "text/plain",
+                                   "body": {"data": base64.urlsafe_b64encode(
+                                       b"Uploaded the bank statements @Megan Smith\n\nOn Tue wrote:\n> x").decode()}}}
+    calls = []
+    def fake_api(method, path, token, **kw):
+        calls.append((method, path))
+        if path == "/labels":
+            return {"labels": []} if method == "GET" else {"id": "L1"}
+        if path == "/messages":
+            return {"messages": [{"id": "m1"}]}
+        if path == "/messages/m1":
+            return msg
+        return {}
+    monkeypatch.setattr(mb, "_access_token", lambda: "tok")
+    monkeypatch.setattr(mb, "_api", fake_api)
+    with app.app_context():
+        st = mb.fetch_replies("https://addflo.test", "AddFlo")
+        assert st["comments"] == 1
+        last = TaskUpdate.query.filter_by(task_id=tid).order_by(TaskUpdate.id.desc()).first()
+        assert last.comment.startswith("Uploaded the bank statements @Megan Smith") and "(by email)" in last.comment
+        assert "old" not in last.comment and "> x" not in last.comment
+        assert ("POST", "/messages/m1/modify") in calls                       # marked read + labelled
+        meg = User.query.filter_by(email="megan.smith@example.com").first()
+        assert EmailOutbox.query.filter(EmailOutbox.task_id == tid, EmailOutbox.user_id == meg.id,
+                                        EmailOutbox.kind.contains("mention")).count()
+        mb.disconnect(); db.session.commit()
+
+
+def test_emails_go_out_from_the_mailbox_with_a_reply_address(app, monkeypatch):
+    import base64
+    import addflo_mailbox as mb
+    import notify
+    from models import EmailOutbox
+    sent = []
+    monkeypatch.setattr(mb, "_access_token", lambda: "tok")
+    monkeypatch.setattr(mb, "_api", lambda method, path, token, **kw: sent.append(kw.get("json")) or {})
+    with app.app_context():
+        mb.save_connection("addflo@example.com", "refresh-token")
+        t = Task.query.first()
+        db.session.add(EmailOutbox(to_email="aisha.patel@example.com", task_id=t.id, subject="Hi", body_text="x",
+                                   body_html="<p>x</p>"))
+        db.session.commit()
+        st = notify.send_pending(app_name="AddFlo")
+        assert st["sent"] >= 1
+        raw = next(r for r in (base64.urlsafe_b64decode(m["raw"]).decode() for m in sent if m) if "Subject: Hi" in r)
+        assert "Reply-To: AddFlo <addflo+job%d." % t.id in raw and "From: AddFlo <addflo@example.com>" in raw
+        mb.disconnect(); db.session.commit()
+    with app.app_context():
+        if not User.query.filter_by(email="admin@example.com").first():
+            db.session.add(User(email="admin@example.com", name="Admin", role="admin")); db.session.commit()
+    c = app.test_client(); login(c, "admin@example.com")
+    assert "Connect mailbox" in c.get("/email").get_data(as_text=True)

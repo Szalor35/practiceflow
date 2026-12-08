@@ -91,3 +91,13 @@ Only run `deploy/setup_test_site.sh` again to change settings (allowed domains, 
 ## Removing the test site
 
 In Cloud Console, delete the Cloud Run service `addflo-test`, the Cloud SQL instance `addflo-test-db`, the bucket `…-addflo-test-uploads` and the Scheduler job. Or simply delete the whole project.
+
+## Email (notifications and replies as comments)
+
+1. In Google Workspace, create a mailbox for AddFlo, e.g. `addflo@yourfirm.co.za`.
+2. Run `bash deploy/update.sh` (switches on the Gmail API and adds the 5-minute email job).
+3. In AddFlo, as an admin: **Manage → Email → Connect mailbox**, and sign in **as that mailbox**.
+4. Click **Send me a test email**.
+
+AddFlo then emails people when a job reaches their step, when they're @mentioned, and when someone comments on
+a job they're on. Replying to one of those emails adds the reply as a comment on the job (checked every 5 minutes).

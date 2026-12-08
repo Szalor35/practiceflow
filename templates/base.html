@@ -66,6 +66,7 @@
     <a href="{{ url_for('users') }}" class="{{ 'active' if ep == 'users' }}">{{ icon('users') }} Staff & access</a>
     <a href="{{ url_for('import_page') }}" class="{{ 'active' if ep.startswith('import') }}">{{ icon('gen') }} Import data</a>
     <a href="{{ url_for('branding') }}" class="{{ 'active' if ep == 'branding' }}">{{ icon('div') }} Branding</a>
+    <a href="{{ url_for('email_settings') }}" class="{{ 'active' if ep == 'email_settings' }}">{{ icon('bell') }} Email</a>
     {% endif %}
     <div class="spacer"></div>
     <div class="me">
@@ -121,6 +122,65 @@
       imgs.forEach((f, i) => dt.items.add(new File([f], `screenshot-${Date.now()}-${i}.png`, { type: f.type })));
       inp.files = dt.files; show(box);
     });
+  });
+})();
+</script>
+<script>
+// @mentions: type @ in a comment and pick a person; they get an email with the comment
+(function () {
+  let people = null, loading = null;
+  function load() {   // the name list is fetched the first time someone types @
+    if (people || loading) return loading;
+    loading = fetch('{{ url_for("mention_people_json") if g.user else "" }}').then(r => r.json()).then(j => { people = j; }).catch(() => { people = []; });
+    return loading;
+  }
+  const fields = document.querySelectorAll('textarea[name="comment"], input[name="comment"], textarea[name="notes"]');
+  if (!fields.length) return;
+  const box = document.createElement('ul'); box.className = 'mention-box'; box.setAttribute('role', 'listbox'); box.hidden = true;
+  document.body.appendChild(box);
+  let field = null, start = -1, items = [], sel = 0;
+  function close() { box.hidden = true; field = null; }
+  function word(f) {
+    const pos = f.selectionStart, before = f.value.slice(0, pos);
+    const m = before.match(/(^|\s)@([\w.'-]*(?:\s[\w.'-]*)?)$/);
+    return m ? { at: pos - m[2].length - 1, q: m[2].toLowerCase() } : null;
+  }
+  function render() {
+    box.innerHTML = '';
+    items.forEach((p, i) => {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.className = i === sel ? 'on' : '';
+      li.innerHTML = '<b></b><span></span>'; li.firstChild.textContent = p.name; li.lastChild.textContent = p.role;
+      li.addEventListener('mousedown', e => { e.preventDefault(); pick(i); });
+      box.appendChild(li);
+    });
+    const r = field.getBoundingClientRect();
+    box.style.left = (window.scrollX + r.left) + 'px'; box.style.top = (window.scrollY + r.bottom + 4) + 'px';
+    box.style.minWidth = Math.min(320, r.width) + 'px'; box.hidden = !items.length;
+  }
+  function pick(i) {
+    const p = items[i], f = field, pos = f.selectionStart;
+    f.value = f.value.slice(0, start) + '@' + p.name + ' ' + f.value.slice(pos);
+    const caret = start + p.name.length + 2; f.setSelectionRange(caret, caret); f.focus(); close();
+  }
+  fields.forEach(f => {
+    f.addEventListener('input', async () => {
+      const w = word(f);
+      if (!w) return close();
+      if (!people) await load();
+      field = f; start = w.at; sel = 0;
+      const q = w.q;
+      items = people.filter(p => !q || p.name.toLowerCase().split(/\s+/).some(n => n.startsWith(q.split(' ')[0])) && p.name.toLowerCase().includes(q) || p.handle.startsWith(q)).slice(0, 7);
+      render();
+    });
+    f.addEventListener('keydown', e => {
+      if (box.hidden || field !== f) return;
+      if (e.key === 'ArrowDown') { sel = (sel + 1) % items.length; render(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { sel = (sel - 1 + items.length) % items.length; render(); e.preventDefault(); }
+      else if (e.key === 'Enter' || e.key === 'Tab') { pick(sel); e.preventDefault(); }
+      else if (e.key === 'Escape') { close(); }
+    });
+    f.addEventListener('blur', () => setTimeout(close, 150));
+    if (f.placeholder && !/@/.test(f.placeholder)) f.placeholder += ' · type @ to tag someone';
   });
 })();
 </script>

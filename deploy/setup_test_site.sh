@@ -77,7 +77,7 @@ SCHED_REGION="europe-west1"   # Cloud Scheduler isn't offered in every region; i
 say "Enabling the Google Cloud services (first time takes a minute)"
 gcloud services enable run.googleapis.com sqladmin.googleapis.com secretmanager.googleapis.com \
   cloudbuild.googleapis.com artifactregistry.googleapis.com storage.googleapis.com \
-  cloudscheduler.googleapis.com iam.googleapis.com tasks.googleapis.com >/dev/null
+  cloudscheduler.googleapis.com iam.googleapis.com tasks.googleapis.com gmail.googleapis.com >/dev/null
 
 say "Service account for the website"
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || \
@@ -162,6 +162,16 @@ if gcloud scheduler jobs describe "${SERVICE}-reminders" --location="$SCHED_REGI
 else
   gcloud scheduler jobs create http "${SERVICE}-reminders" --location="$SCHED_REGION" --schedule="0 7 * * *" \
     --time-zone="Africa/Johannesburg" --uri="${URL}/cron/reminders" --http-method=POST \
+    --headers="X-Cron-Token=${CRON_TOKEN}" >/dev/null
+fi
+say "Email every 5 minutes (send notifications, turn replies into comments)"
+if gcloud scheduler jobs describe "${SERVICE}-mail" --location="$SCHED_REGION" >/dev/null 2>&1; then
+  gcloud scheduler jobs update http "${SERVICE}-mail" --location="$SCHED_REGION" --schedule="*/5 * * * *" \
+    --time-zone="Africa/Johannesburg" --uri="${URL}/cron/mail" --http-method=POST \
+    --update-headers="X-Cron-Token=${CRON_TOKEN}" >/dev/null
+else
+  gcloud scheduler jobs create http "${SERVICE}-mail" --location="$SCHED_REGION" --schedule="*/5 * * * *" \
+    --time-zone="Africa/Johannesburg" --uri="${URL}/cron/mail" --http-method=POST \
     --headers="X-Cron-Token=${CRON_TOKEN}" >/dev/null
 fi
 unset CRON_TOKEN

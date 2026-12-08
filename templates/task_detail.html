@@ -63,7 +63,7 @@
           <div class="body"><div><b>{{ u.user.display_name if u.user else 'System' }}</b>{% if u.user %} <span class="tag">{{ u.user.role_label }}</span>{% endif %}
             {% if u.new_stage %} moved to stage <b>{{ u.new_stage }}</b>{% elif u.stage and not u.new_status %} commented on <b>{{ u.stage }}</b>{% elif u.new_status %} changed status {% if u.old_status %}from {{ STATUS_LABELS.get(u.old_status, u.old_status) }} {% endif %}to <b>{{ STATUS_LABELS.get(u.new_status, u.new_status) }}</b>{% else %} added a note{% endif %}
             <span class="muted small"> · {{ u.created_at|dt }}</span></div>
-            {% if u.comment %}<div class="comment">{{ u.comment }}</div>{% endif %}{{ attachments(u) }}</div></li>
+            {% if u.comment %}<div class="comment">{{ u.comment|mentions }}</div>{% endif %}{{ attachments(u) }}</div></li>
       {% else %}<li class="empty">No updates yet.</li>{% endfor %}
         <li><span class="avatar sm" style="background:var(--st-na)">·</span><div class="body muted small">Task created {{ task.created_at|dt }}</div></li>
       </ul>

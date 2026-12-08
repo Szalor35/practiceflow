@@ -502,3 +502,11 @@ select.mini:hover, select.mini:focus { color: var(--text); background: var(--sur
 .seg-toggle a.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .seg-toggle a:hover { text-decoration: none; }
 .pager { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 14px 0; }
+
+/* @mentions */
+.mention { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-radius: 4px; padding: 0 3px; font-weight: 600; }
+.mention-box { position: absolute; z-index: 80; list-style: none; margin: 0; padding: 4px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(16,24,40,.14); max-width: 360px; }
+.mention-box li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+.mention-box li span { color: var(--text-2); font-size: 12.5px; }
+.mention-box li.on, .mention-box li:hover { background: var(--accent-soft); }
