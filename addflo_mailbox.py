@@ -61,7 +61,7 @@ def save_connection(email: str, refresh_token: str):
 
 
 def disconnect():
-    for k in ("mailbox_email", "mailbox_token", "mailbox_label"):
+    for k in ("mailbox_email", "mailbox_token", "mailbox_label", "mailbox_rechecked"):
         _set(k, "")
 
 
@@ -242,6 +242,8 @@ def apply_reply(sender_email: str, task_id: int, body: str, app_url: str = "", a
         target = next((i for i in options if t.can_comment_on_stage(user, i)), None)
         if target is None:
             return f"not added: {user.display_name} may not comment on this job's stages"
+        if target != wanted and stage_idx is not None:   # couldn't go on the stage it answers: say where it belongs
+            text = f"(reply to a comment on “{defs[wanted]['name']}”)\n" + text
         try:
             stage_action(user, t, "comment", comment=text, target=target)
         except StageError as exc:
@@ -264,15 +266,33 @@ def fetch_replies(app_url: str = "", app_name: str = "AddFlo", limit: int = 30, 
     token = _access_token()
     label = _label_id(token)
     db.session.commit()
+    from models import InboundReply, utcnow
+    from datetime import timedelta
+    # Once, after this version is deployed: look again at every reply of the last 14 days (some were turned away
+    # under older rules and never logged). After that, each run reads new replies and retries the ones not added.
+    if not _get("mailbox_rechecked"):
+        recheck = True
+        _set("mailbox_rechecked", "1")
+        db.session.commit()
     q = f"in:inbox -label:\"{LABEL}\" newer_than:14d"   # read or unread: the label marks what's done
-    if recheck:   # also look again at replies handled before (e.g. turned away under older rules)
+    if recheck:
         q, limit = "newer_than:14d", max(limit, 100)
     msgs = _api("GET", "/messages", token, params={"q": q, "maxResults": limit}).get("messages", [])
-    from models import InboundReply
+    # retry replies that weren't added yet (e.g. the person has since been tagged or put on the job)
+    since = utcnow() - timedelta(days=14)
+    seen = {m["id"] for m in msgs}
+    for r in (InboundReply.query.filter(InboundReply.added.is_(False), InboundReply.received_at >= since)
+              .order_by(InboundReply.id.desc()).limit(50).all()):
+        if r.gmail_id and r.gmail_id not in seen:
+            msgs.append({"id": r.gmail_id})
+            seen.add(r.gmail_id)
     for ref in msgs:
         if InboundReply.query.filter_by(gmail_id=ref["id"], added=True).first():
             continue   # already a comment
-        m = _api("GET", f"/messages/{ref['id']}", token, params={"format": "full"})
+        try:
+            m = _api("GET", f"/messages/{ref['id']}", token, params={"format": "full"})
+        except MailboxError:
+            continue   # deleted from the mailbox
         headers = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
         targets = " ".join(headers.get(k, "") for k in ("to", "cc", "delivered-to", "x-original-to"))
         parsed = None
@@ -301,8 +321,11 @@ def fetch_replies(app_url: str = "", app_name: str = "AddFlo", limit: int = 30, 
             result = f"not added: error ({str(exc)[:150]})"
         added = result.startswith("comment added")
         stats["comments" if added else "ignored"] += 1
+        prev = InboundReply.query.filter_by(gmail_id=ref["id"]).first()
+        first_seen = prev.received_at if prev else None
         InboundReply.query.filter_by(gmail_id=ref["id"]).delete()   # keep only the latest outcome
         db.session.add(InboundReply(gmail_id=ref["id"], from_email=sender[:255], task_id=task_id, added=added,
+                                    received_at=first_seen or utcnow(),
                                     stage="" if stage_idx is None else str(stage_idx), result=result[:300],
                                     snippet=clean_reply(body)[:300]))
         db.session.commit()

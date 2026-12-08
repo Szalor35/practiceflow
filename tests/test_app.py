@@ -1792,3 +1792,43 @@ def test_tagged_trainee_reply_lands_on_the_review_stage(app, monkeypatch):
         assert log.added and rname in log.result
         assert mb.fetch_replies("https://addflo.test")["comments"] == 0   # never added twice
         mb.disconnect(); db.session.commit()
+
+
+def test_replies_not_added_are_retried_automatically(app, monkeypatch):
+    """A reply that can't be added (here: from an address not on AddFlo yet) is retried every run and flows in
+    once the reason is gone. The first run after a deploy looks back over the last 14 days."""
+    import base64
+    import addflo_mailbox as mb
+    from models import InboundReply, TaskUpdate
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["in_progress"])).all() if t.stage_defs and t.current_stage)
+        tid, sidx = t.id, t.stage_index
+        mb.save_connection("addflo@example.com", "refresh-token"); db.session.commit()
+        addr = mb.reply_address(tid, sidx)
+    queries = []
+    msg = {"id": "retry-1", "payload": {"headers": [{"name": "From", "value": "new.manager@example.com"},
+                                                    {"name": "To", "value": addr}],
+                                        "mimeType": "text/plain",
+                                        "body": {"data": base64.urlsafe_b64encode(b"Answer on the job").decode()}}}
+    inbox = [{"id": "retry-1"}]
+    def fake_api(method, path, token, **kw):
+        if path == "/labels":
+            return {"labels": [{"name": mb.LABEL, "id": "L1"}]}
+        if path == "/messages":
+            queries.append(kw["params"]["q"]); return {"messages": list(inbox)}
+        if path == "/messages/retry-1":
+            return msg
+        return {}
+    monkeypatch.setattr(mb, "_access_token", lambda: "tok")
+    monkeypatch.setattr(mb, "_api", fake_api)
+    with app.app_context():
+        assert mb.fetch_replies()["comments"] == 0                       # not an AddFlo user yet -> not added
+        assert queries[-1] == "newer_than:14d"                            # first run after deploy looks back
+        assert not InboundReply.query.filter_by(gmail_id="retry-1").one().added
+        inbox.clear()                                                      # labelled now: no longer "new"
+        db.session.add(User(email="new.manager@example.com", name="New Manager", role="manager")); db.session.commit()
+        assert mb.fetch_replies()["comments"] == 1                       # retried automatically -> added
+        assert "-label" in queries[-1]
+        assert InboundReply.query.filter_by(gmail_id="retry-1").one().added
+        assert TaskUpdate.query.filter_by(task_id=tid).order_by(TaskUpdate.id.desc()).first().comment.startswith("Answer")
+        mb.disconnect(); db.session.commit()

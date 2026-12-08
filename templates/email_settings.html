@@ -10,11 +10,10 @@
       <h2>AddFlo mailbox</h2>
       {% if connected %}
         <p><b>✓ Connected:</b> {{ box }}</p>
-        <p class="help">Emails are sent from this mailbox. Each email has its own reply address, e.g. <code>{{ example }}</code> – Gmail delivers it to the same mailbox, and AddFlo adds replies from staff as comments on the right job (checked every 5 minutes). Other mail in the mailbox is left alone.</p>
+        <p class="help">Emails are sent from this mailbox. Each email has its own reply address, e.g. <code>{{ example }}</code> – Gmail delivers it to the same mailbox, and AddFlo adds replies from staff as comments on the right job and stage (checked every 5 minutes). A reply that can't be added yet is retried automatically for 14 days. Other mail in the mailbox is left alone.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
           <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="test"><button class="btn">Send me a test email</button></form>
           <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="check"><button class="btn">Check for replies now</button></form>
-          <form method="post" title="Look again at replies from the last 14 days, including ones that weren't added before"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="recheck"><button class="btn">Re-check the last 14 days</button></form>
           <form method="post" onsubmit="return confirm('Disconnect the mailbox? Notification emails stop until it is connected again.')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="disconnect"><button class="btn">Disconnect</button></form>
         </div>
       {% else %}
@@ -32,7 +31,7 @@
     </section>
 
     <section class="card flush">
-      <div class="card-head" style="padding:14px 16px 0"><h2>Replies received</h2><span class="small muted">emailed replies and what AddFlo did with them</span></div>
+      <div class="card-head" style="padding:14px 16px 0"><h2>Replies received</h2><span class="small muted">emailed replies and what AddFlo did with them · ones not added are retried every 5 minutes</span></div>
       <div class="table-wrap"><table>
         <thead><tr><th>When</th><th>From</th><th>Job</th><th>Reply</th><th>Result</th></tr></thead>
         <tbody>{% for r in replies %}
