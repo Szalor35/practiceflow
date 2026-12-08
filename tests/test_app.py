@@ -1682,7 +1682,7 @@ def test_email_replies_become_comments(app, monkeypatch):
         assert mb.task_from_address(a.replace("job42", "job43")) is None
     # only the new text of a reply is kept
     body = "Done, see the updated recon.\n\nThanks\n\nOn Mon, 7 Dec 2026 at 09:00, AddFlo <addflo@example.com> wrote:\n> old text"
-    assert mb.clean_reply(body) == "Done, see the updated recon.\n\nThanks"
+    assert mb.clean_reply(body) == "Done, see the updated recon."              # sign-off dropped too
     assert mb.clean_reply("Fine\n-- \nAisha Patel\nTrainee") == "Fine"
     with app.app_context():
         t = next(t for t in Task.query.filter(Task.status.in_(["in_progress"])).all()
@@ -1832,3 +1832,50 @@ def test_replies_not_added_are_retried_automatically(app, monkeypatch):
         assert InboundReply.query.filter_by(gmail_id="retry-1").one().added
         assert TaskUpdate.query.filter_by(task_id=tid).order_by(TaskUpdate.id.desc()).first().comment.startswith("Answer")
         mb.disconnect(); db.session.commit()
+
+
+MELANIE = """Will start in 5min
+
+*Please note that our offices will be closed for the festive season
+from Friday, 11 December 2026, and will reopen on Tuesday, 5 January 2027. *
+
+*Kind Regards,*
+
+
+Email disclaimer: The information transmitted is intended only for the
+person or entity to which it is addressed and may contain confidential
+and/or privileged material."""
+
+
+def test_email_reply_keeps_only_the_message():
+    import addflo_mailbox as mb
+    assert mb.clean_reply(MELANIE) == "Will start in 5min"
+    assert mb.clean_reply("Thanks, all done.\n\nRegards\nAisha") == "Thanks, all done."
+    assert mb.clean_reply("Regards") == "Regards"                       # never cut away the whole reply
+    gmail_html = ('<div dir="ltr">Will start in 5min</div><br><div class="gmail_quote"><div class="gmail_attr">'
+                  'On Mon wrote:</div><blockquote>old</blockquote></div><div><br></div>-- <br>'
+                  '<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature"><b>Kind Regards,</b>'
+                  '<div>Melanie</div><p>Email disclaimer: ...</p></div>')
+    assert mb._ReplyHTML(gmail_html).text().strip().startswith("Will start in 5min")
+    assert "Kind Regards" not in mb._ReplyHTML(gmail_html).text() and "old" not in mb._ReplyHTML(gmail_html).text()
+    outlook = '<div>Looks good, approved.</div><div id="Signature">Megan Smith | Manager</div><hr><div>From: AddFlo</div>'
+    assert mb._ReplyHTML(outlook).text() == "Looks good, approved."
+
+
+def test_old_email_comments_are_tidied_and_moved_under_the_tag(app):
+    import addflo_mailbox as mb
+    from models import TaskUpdate
+    with app.app_context():
+        t = next(t for t in Task.query.all() if t.reviewer and t.assignee and len(t.stage_defs) > 2
+                 and any(s["kind"] == "review" for s in t.stage_defs) and t.reviewer_id != t.assignee_id)
+        rname = next(s["name"] for s in t.stage_defs if s["kind"] == "review")
+        first = t.stage_defs[0]["name"]
+        db.session.add(TaskUpdate(task_id=t.id, user_id=t.assignee_id, stage=rname,
+                                  comment=f"@{t.reviewer.display_name} test please review"))
+        db.session.flush()
+        reply = TaskUpdate(task_id=t.id, user_id=t.reviewer_id, stage=first, comment=MELANIE + "\n\n(by email)")
+        db.session.add(reply); mb._set("email_comments_tidied", ""); db.session.commit()
+        assert mb.tidy_email_comments() >= 1
+        db.session.refresh(reply)
+        assert reply.comment == "Will start in 5min\n\n(by email)" and reply.stage == rname
+        assert mb.tidy_email_comments() == 0                         # only once

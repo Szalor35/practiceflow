@@ -155,50 +155,104 @@ REPLY_CUT = [
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.IGNORECASE | re.MULTILINE),
     re.compile(r"^From:\s.*$", re.MULTILINE),
     re.compile(r"^_{5,}\s*$", re.MULTILINE),
-    re.compile(r"^-- \s*$", re.MULTILINE),                                        # signature
+    re.compile(r"^-- ?\s*$", re.MULTILINE),                                       # signature delimiter
     re.compile(r"^Sent from my ", re.IGNORECASE | re.MULTILINE),
+    # sign-offs and the usual signature blocks: everything from here on is signature, not the reply
+    re.compile(r"^[*_\s]*(kind(est)?\s+regards|best\s+regards|warm\s+regards|regards|groete|vriendelike\s+groete|"
+               r"thank\s*s?\s*(you)?|thanks|cheers|sincerely)[\s,.!*_]*$", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^[*_\s]*(email\s+)?disclaimer\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^[*_\s]*please\s+note\s+that\s+our\s+offices?\b", re.IGNORECASE | re.MULTILINE),
 ]
 
 
 def clean_reply(text: str) -> str:
-    """Only the new part of an email reply: cut at the quoted message / signature, drop '>' lines."""
+    """Only the new part of an email reply: cut at the quoted message, sign-off or signature; drop '>' lines."""
     text = (text or "").replace("\r\n", "\n")
     cut = len(text)
     for rx in REPLY_CUT:
-        m = rx.search(text)
-        if m:
-            cut = min(cut, m.start())
+        for m in rx.finditer(text):
+            if m.start() > 0 and text[:m.start()].strip():   # never cut away the whole reply
+                cut = min(cut, m.start())
+                break
     lines = [l for l in text[:cut].split("\n") if not l.lstrip().startswith(">")]
-    return "\n".join(lines).strip()
+    out = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", out)
+
+
+class _ReplyHTML:
+    """Text of an HTML email without the signature and quoted message (Gmail and Outlook markers)."""
+    SKIP_CLASSES = ("gmail_signature", "gmail_quote", "gmail_attr", "moz-signature", "moz-cite-prefix")
+    SKIP_IDS = ("signature", "x_signature", "divrplyfwdmsg", "x_divrplyfwdmsg", "appendonsend", "mail-editor-reference-message-container")
+
+    def __init__(self, html_text: str):
+        from html.parser import HTMLParser
+        outer = self
+        self.parts, self.skip_depth, self.stopped = [], 0, False
+
+        class P(HTMLParser):
+            VOID = {"br", "img", "hr", "meta", "link", "input", "wbr"}
+
+            def handle_starttag(self, tag, attrs):
+                if outer.stopped:
+                    return
+                a = dict(attrs)
+                cls = (a.get("class") or "").lower()
+                ident = (a.get("id") or "").lower()
+                if tag == "hr" and not outer.skip_depth:   # Outlook puts the quoted message after a line
+                    outer.stopped = True
+                    return
+                if outer.skip_depth:
+                    if tag not in self.VOID:
+                        outer.skip_depth += 1
+                    return
+                if (tag == "blockquote" or any(c in cls for c in outer.SKIP_CLASSES) or ident in outer.SKIP_IDS
+                        or a.get("data-smartmail") == "gmail_signature"):
+                    outer.skip_depth = 1
+                    return
+                if tag in ("br", "p", "div", "li", "tr"):
+                    outer.parts.append("\n")
+
+            def handle_endtag(self, tag):
+                if outer.stopped:
+                    return
+                if outer.skip_depth:
+                    outer.skip_depth -= 1
+                    return
+                if tag in ("p", "div", "li", "tr"):
+                    outer.parts.append("\n")
+
+            def handle_data(self, data):
+                if not outer.stopped and not outer.skip_depth:
+                    outer.parts.append(data)
+
+        p = P(convert_charrefs=True)
+        p.feed(re.sub(r"(?is)<(script|style|head).*?</\1>", "", html_text or ""))
+
+    def text(self) -> str:
+        t = "".join(self.parts).replace("\xa0", " ")
+        t = "\n".join(l.rstrip() for l in t.split("\n"))
+        return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
+def _part(payload: dict, mime: str) -> str:
+    if payload.get("mimeType") == mime and payload.get("body", {}).get("data"):
+        return base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "replace")
+    for part in payload.get("parts", []) or []:
+        t = _part(part, mime)
+        if t:
+            return t
+    return ""
 
 
 def _plain_text(payload: dict) -> str:
-    """The text/plain body of a Gmail message (falls back to stripped HTML)."""
-    def walk(p):
-        mt = p.get("mimeType", "")
-        if mt == "text/plain" and p.get("body", {}).get("data"):
-            return base64.urlsafe_b64decode(p["body"]["data"]).decode("utf-8", "replace")
-        for part in p.get("parts", []) or []:
-            t = walk(part)
-            if t:
-                return t
-        return ""
-    text = walk(payload)
-    if text:
-        return text
-    def walk_html(p):
-        if p.get("mimeType") == "text/html" and p.get("body", {}).get("data"):
-            return base64.urlsafe_b64decode(p["body"]["data"]).decode("utf-8", "replace")
-        for part in p.get("parts", []) or []:
-            t = walk_html(part)
-            if t:
-                return t
-        return ""
-    h = walk_html(payload)
-    h = re.sub(r"(?is)<(script|style).*?</\1>", "", h)
-    h = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", h)
-    h = re.sub(r"(?i)<blockquote.*", "", h, flags=re.S)
-    return re.sub(r"<[^>]+>", "", h)
+    """The reply text of a Gmail message. The HTML part is preferred because it marks the signature and the
+    quoted message exactly; the plain-text part is the fallback."""
+    h = _part(payload, "text/html")
+    if h:
+        t = _ReplyHTML(h).text()
+        if t:
+            return t
+    return _part(payload, "text/plain")
 
 
 def _label_id(token: str) -> str:
@@ -212,6 +266,63 @@ def _label_id(token: str) -> str:
                                                      "messageListVisibility": "show"})
     _set("mailbox_label", found["id"])
     return found["id"]
+
+
+def guess_stage(task_id: int, sender_email: str) -> int | None:
+    """Which stage an emailed reply answers when the address doesn't say: the stage of the latest comment that
+    tagged the sender, else of the email the sender last got about the job, else the latest comment by someone else."""
+    import notify
+    from models import EmailOutbox, TaskUpdate
+    t = db.session.get(Task, task_id)
+    u = User.query.filter_by(email=(sender_email or "").lower()).first()
+    if not t or not u or not t.stage_defs:
+        return None
+    idx = {st["name"]: i for i, st in enumerate(t.stage_defs)}
+    ups = (TaskUpdate.query.filter(TaskUpdate.task_id == t.id, TaskUpdate.user_id != u.id, TaskUpdate.stage.isnot(None),
+                                   TaskUpdate.comment != "").order_by(TaskUpdate.id.desc()).limit(50).all())
+    for up in ups:
+        if up.stage in idx and "@" in (up.comment or "") and any(m.id == u.id for m in notify.find_mentions(up.comment)):
+            return idx[up.stage]
+    last = EmailOutbox.query.filter_by(task_id=t.id, user_id=u.id).order_by(EmailOutbox.id.desc()).first()
+    if last and last.stage in idx:
+        return idx[last.stage]
+    for up in ups:
+        if up.stage in idx and not (up.comment or "").endswith("(by email)"):
+            return idx[up.stage]
+    return None
+
+
+def tidy_email_comments() -> int:
+    """One-off: comments that came in by email before signatures were stripped and stages known - clean the
+    text and move each under the comment it answers. Runs once (remembered in settings)."""
+    from models import TaskUpdate
+    if _get("email_comments_tidied"):
+        return 0
+    n = 0
+    for up in TaskUpdate.query.filter(TaskUpdate.comment.like("%(by email)")).all():
+        body = up.comment[: -len("(by email)")].rstrip()
+        cleaned = clean_reply(body) or body
+        changed = cleaned != body
+        if up.user and up.task and up.task.stage_defs:
+            sidx = None
+            # the latest comment before this one that tagged the author
+            import notify
+            names = {st["name"]: i for i, st in enumerate(up.task.stage_defs)}
+            for prev in (TaskUpdate.query.filter(TaskUpdate.task_id == up.task_id, TaskUpdate.id < up.id,
+                                                 TaskUpdate.user_id != up.user_id, TaskUpdate.comment.contains("@"))
+                         .order_by(TaskUpdate.id.desc()).limit(30).all()):
+                if prev.stage in names and any(m.id == up.user_id for m in notify.find_mentions(prev.comment)):
+                    sidx = names[prev.stage]
+                    break
+            if sidx is not None and up.stage != prev.stage:
+                up.stage = prev.stage
+                changed = True
+        if changed:
+            up.comment = cleaned + "\n\n(by email)"
+            n += 1
+    _set("email_comments_tidied", "1")
+    db.session.commit()
+    return n
 
 
 def apply_reply(sender_email: str, task_id: int, body: str, app_url: str = "", app_name: str = "AddFlo",
@@ -268,6 +379,7 @@ def fetch_replies(app_url: str = "", app_name: str = "AddFlo", limit: int = 30, 
     db.session.commit()
     from models import InboundReply, utcnow
     from datetime import timedelta
+    tidy_email_comments()
     # Once, after this version is deployed: look again at every reply of the last 14 days (some were turned away
     # under older rules and never logged). After that, each run reads new replies and retries the ones not added.
     if not _get("mailbox_rechecked"):
@@ -305,14 +417,8 @@ def fetch_replies(app_url: str = "", app_name: str = "AddFlo", limit: int = 30, 
         stats["checked"] += 1
         task_id, stage_idx = parsed
         sender = parseaddr(headers.get("from", ""))[1]
-        if stage_idx is None:   # older reply address: use the stage of the email this person last got about the job
-            from models import EmailOutbox
-            u = User.query.filter_by(email=sender.lower()).first()
-            last = (EmailOutbox.query.filter_by(task_id=task_id, user_id=u.id).order_by(EmailOutbox.id.desc()).first()
-                    if u else None)
-            t0 = db.session.get(Task, task_id)
-            if last and last.stage and t0:
-                stage_idx = next((i for i, st in enumerate(t0.stage_defs) if st["name"] == last.stage), None)
+        if stage_idx is None:   # older reply address without the stage
+            stage_idx = guess_stage(task_id, sender)
         body = _plain_text(m.get("payload", {}))
         try:
             result = apply_reply(sender, task_id, body, app_url, app_name, stage_idx)
