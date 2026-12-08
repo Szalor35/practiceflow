@@ -63,7 +63,9 @@ h3 { font-size: 13px; margin: 0 0 8px; font-weight: 600; color: var(--text-2); t
 
 /* ---------- layout ---------- */
 .shell { display: grid; grid-template-columns: 228px 1fr; min-height: 100vh; }
-.nav { background: var(--nav-bg); color: var(--nav-text); padding: 18px 12px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 2px; }
+.nav { background: var(--nav-bg); color: var(--nav-text); padding: 18px 12px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 2px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+.nav > * { flex-shrink: 0; } /* the menu scrolls on its own when it is taller than the screen */
 .brand { color: #fff; font-weight: 700; font-size: 16px; padding: 4px 10px 18px; display: flex; gap: 8px; align-items: center; }
 .brand .logo { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, #338ced, #0aac23); display: grid; place-items: center; font-size: 13px; }
 .nav a { color: var(--nav-text); padding: 8px 10px; border-radius: 7px; display: flex; gap: 10px; align-items: center; }
