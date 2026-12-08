@@ -125,6 +125,40 @@
 })();
 </script>
 <script>
+// Checklists save themselves when a box is ticked (the Save button is only a fallback without JavaScript)
+(function () {
+  document.querySelectorAll('form[data-autosave]').forEach(form => {
+    const btn = form.querySelector('.autosave-fallback'), status = form.querySelector('.autosave-status');
+    if (btn) btn.style.display = 'none';
+    let timer = null, busy = false, again = false;
+    async function save() {
+      if (busy) { again = true; return; }
+      busy = true; if (status) status.textContent = 'Saving…';
+      try {
+        const r = await fetch(form.action, { method: 'POST', body: new FormData(form), headers: { 'X-AddFlo-Autosave': '1' } });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) throw new Error(j.error || 'Not saved');
+        if (status) { status.textContent = '✓ Saved'; setTimeout(() => { if (status.textContent === '✓ Saved') status.textContent = ''; }, 2000); }
+        const scope = form.querySelector('input[name="scope"]');
+        if (scope) document.querySelectorAll('[data-stage-count]').forEach(el => { if (el.dataset.stageCount === scope.value) el.textContent = j.done + '/' + j.total; });
+        document.querySelectorAll('[data-progress]').forEach(el => { el.textContent = j.progress[0] + '/' + j.progress[1] + ' done'; });
+        document.querySelectorAll('[data-complete-btn]').forEach(b => { b.disabled = j.current_open > 0; });
+        document.querySelectorAll('[data-open-note]').forEach(el => { el.textContent = j.current_open ? ' · ' + j.current_open + ' checklist item(s) to tick first' : ''; });
+      } catch (e) {
+        if (status) status.textContent = '⚠ ' + e.message + ' – try again';
+        if (btn) btn.style.display = '';
+      } finally {
+        busy = false;
+        if (again) { again = false; save(); }
+      }
+    }
+    form.querySelectorAll('input[type="checkbox"][name="done"]').forEach(cb => cb.addEventListener('change', () => {
+      clearTimeout(timer); timer = setTimeout(save, 350);   // quick ticks are saved together
+    }));
+  });
+})();
+</script>
+<script>
 // "Show empty stages": off by default, remembered per person in this browser
 (function () {
   const key = 'addflo-show-empty-{{ g.user.id if g.user else 0 }}';

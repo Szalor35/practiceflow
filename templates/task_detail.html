@@ -46,11 +46,11 @@
     {% if task.checklist and not task.stage_defs %}
     <section class="card">
       {% set cp = task.checklist_progress %}
-      <div class="card-head"><h2>Checklist</h2><span class="small muted num">{{ cp[0] }}/{{ cp[1] }} done</span></div>
-      <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist">
+      <div class="card-head"><h2>Checklist</h2><span class="small muted num" data-progress>{{ cp[0] }}/{{ cp[1] }} done</span></div>
+      <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist" data-autosave>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         {% for i in task.checklist %}<label><input type="checkbox" name="done" value="{{ loop.index0 }}" {{ 'checked' if i.done }} {{ 'disabled' if not editable }}><span>{{ i.item }}</span></label>{% endfor %}
-        {% if editable %}<button class="btn sm" style="margin-top:8px">Save checklist</button>{% endif %}
+        {% if editable %}<button class="btn sm autosave-fallback" style="margin-top:8px">Save checklist</button><span class="autosave-status small muted" aria-live="polite"></span>{% endif %}
       </form>
     </section>
     {% endif %}

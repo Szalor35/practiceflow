@@ -1588,3 +1588,17 @@ def test_admin_can_invite_someone_outside_the_firm(app):
         u = User.query.filter_by(email="helper@otherfirm.co.za").one()
         assert u.active and u.role == "staff"
         db.session.delete(u); db.session.commit()
+
+
+def test_checklist_autosave_returns_progress(app):
+    with app.app_context():
+        t = next(t for t in Task.query.filter(Task.status.in_(["in_progress"])).all()
+                 if t.current_stage and t.stage_checklist(t.current_stage["name"]) and t.assignee and not t.returned)
+        tid, stage, email = t.id, t.current_stage["name"], t.assignee.email
+        idxs = [str(i) for i, _ in t.stage_checklist(stage)]
+    c = app.test_client(); login(c, email)
+    r = c.post(f"/tasks/{tid}/checklist", data={"csrf_token": "tok", "scope": stage, "done": idxs},
+               headers={"X-AddFlo-Autosave": "1"})
+    assert r.status_code == 200 and r.json["ok"] and r.json["done"] == len(idxs) and r.json["current_open"] == 0
+    with app.app_context():
+        assert all(i["done"] for i in db.session.get(Task, tid).checklist if i.get("stage") == stage)

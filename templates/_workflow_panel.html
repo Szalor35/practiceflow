@@ -58,10 +58,10 @@
     {% set nxt = task.next_stage_index() %}
     <form method="post" enctype="multipart/form-data" action="{{ url_for('task_action', task_id=task.id) }}" class="action-box">
       {{ hidden_inputs }}<input type="hidden" name="action" value="complete">
-      <div><b>{{ st.name }}</b>{% if st.kind == 'client' %} — waiting on the client{% endif %}{% if open_items %} · <span class="muted">{{ open_items }} checklist item(s) to tick first</span>{% endif %}</div>
+      <div><b>{{ st.name }}</b>{% if st.kind == 'client' %} — waiting on the client{% endif %}<span class="muted" data-open-note>{% if open_items %} · {{ open_items }} checklist item(s) to tick first{% endif %}</span></div>
       <input type="text" name="comment" placeholder="{{ 'What did the client send / say? e.g. changes for this month' if st.kind == 'client' else 'Comment (optional)' }}" aria-label="Comment">
       {{ file_input('Attach the client’s email / screenshot of the changes' if st.kind == 'client' else '') }}
-      <button class="btn primary" {{ 'disabled' if open_items }}>{{ 'Client responded ✓' if st.kind == 'client' else 'Complete stage' }}{% if nxt is not none %} → {{ task.stage_defs[nxt].name }}{% endif %}</button>
+      <button class="btn primary" data-complete-btn {{ 'disabled' if open_items }}>{{ 'Client responded ✓' if st.kind == 'client' else 'Complete stage' }}{% if nxt is not none %} → {{ task.stage_defs[nxt].name }}{% endif %}</button>
     </form>
   {% elif st %}
     <div class="action-box"><b>{{ st.name }}</b> — with {{ task.assignee.display_name if task.assignee else 'the trainee' }}.</div>
@@ -107,16 +107,16 @@
             <span class="sname">{{ s.name }}</span>
             {% if s.kind %}<span class="tag">{{ {'client':'client','review':'manager','partner':'partner','vat':'VAT'}[s.kind] }}</span>{% endif %}
             {% if not applies %}<span class="tag">not this period</span>{% endif %}
-            {% if items %}<span class="small muted">{{ items|selectattr('1.done')|list|length }}/{{ items|length }}</span>{% endif %}
+            {% if items %}<span class="small muted" data-stage-count="{{ s.name }}">{{ items|selectattr('1.done')|list|length }}/{{ items|length }}</span>{% endif %}
             {% if comments %}<span class="small muted">💬 {{ comments|length }}</span>{% endif %}
           </summary>
           <div class="stage-body">
             {% if items %}
-            <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist">
+            <form method="post" action="{{ url_for('task_checklist', task_id=task.id) }}" class="checklist" data-autosave>
               {{ hidden_inputs }}<input type="hidden" name="scope" value="{{ s.name }}">
               {% set may_tick = task.can_work_on_stage(g.user, i) and not task.is_done %}
               {% for idx, c in items %}<label><input type="checkbox" name="done" value="{{ idx }}" {{ 'checked' if c.done }} {{ 'disabled' if not may_tick }}><span>{{ c.item }}{% if c.optional and '(if applicable)' not in c.item|lower %} <span class="tag">optional</span>{% endif %}</span></label>{% endfor %}
-              {% if may_tick %}<button class="btn sm">Save checklist</button>{% endif %}
+              {% if may_tick %}<button class="btn sm autosave-fallback">Save checklist</button><span class="autosave-status small muted" aria-live="polite"></span>{% endif %}
             </form>
             {% endif %}
             {% for u in comments|reverse %}

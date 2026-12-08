@@ -1192,11 +1192,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         t = get_task_or_404(task_id)
         if not can_edit_task(g.user, t):
             abort(403)
+        auto = request.headers.get("X-AddFlo-Autosave") == "1"  # ticked on the page: saved straight away
         done = set(request.form.getlist("done"))
         scope = request.form.get("scope")  # a stage name: only that stage's items are on the form
         if scope is not None and t.stage_defs:
             idx = next((i for i, s in enumerate(t.stage_defs) if s["name"] == scope), -1)
             if not t.can_work_on_stage(g.user, idx):
+                if auto:
+                    return {"ok": False, "error": "Only the manager or partner can tick items on this stage."}, 403
                 flash("Only the manager or partner can tick items on this stage.", "error")
                 return redirect(url_for("task_detail", task_id=t.id))
         items = t.checklist
@@ -1219,6 +1222,12 @@ def create_app(test_config: dict | None = None) -> Flask:
                                       comment="Checklist started"))
             t.status = "in_progress"
         db.session.commit()
+        if auto:
+            here = t.current_stage
+            in_scope = [it for it in t.checklist if scope is None or it.get("stage", "") == scope]
+            return {"ok": True, "done": sum(1 for it in in_scope if it.get("done")), "total": len(in_scope),
+                    "progress": list(t.checklist_progress or (0, 0)),
+                    "current_open": t.stage_checklist_open(here["name"]) if here else 0}
         flash("Checklist saved.", "success")
         return redirect(url_for("task_detail", task_id=t.id))
 
