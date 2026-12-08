@@ -1024,7 +1024,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                                   old_status=old if new_status != old else None,
                                   new_status=new_status if new_status != old else None, comment=comment))
         t.updated_at = utcnow()
-        notify_job(t, "status" if new_status != old else "comment", before_person, comment)
+        notify_job(t, "status" if new_status != old else "comment", before_person, comment, before_status=old)
         db.session.commit()
         send_notifications()
         flash(f"“{t.title}” updated to {t.status_label}." if new_status != old else "Note added.", "success")
@@ -1043,7 +1043,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         action, comment = f.get("action", ""), f.get("comment", "")
         if action == "comment" and files and not comment.strip():
             comment = "📎 Attached " + ", ".join(fs.filename for fs in files)
-        before_person = t.next_person_id
+        before_person, before_stage, before_status = t.next_person_id, t.stage or "", t.status
         try:
             msg = stage_action(g.user, t, action, comment=comment,
                                notes=f.get("notes", "").splitlines(), note_id=int_or_none(f.get("note_id")),
@@ -1056,18 +1056,19 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash(str(exc), "error")
             return redirect(back)
         after_stage_change(t)
-        notify_job(t, action, before_person, comment, f.get("notes", "").splitlines())
+        notify_job(t, action, before_person, comment, f.get("notes", "").splitlines(), before_stage, before_status)
         db.session.commit()
         send_notifications()
         flash(msg, "success")
         return redirect(back)
 
-    def notify_job(t, action, before_person, comment, notes=None):
-        """Queue the emails for this action (who's turn it is now, @mentions, comments)."""
+    def notify_job(t, action, before_person, comment, notes=None, before_stage=None, before_status=None):
+        """Queue the emails for this action (whose turn it is now, progress for the trainee, @mentions, comments)."""
         import notify
         try:
             notify.queue_job_event(t, g.user, action, before_person, comment=comment, notes=notes,
-                                   app_url=os.environ.get("APP_URL", request.host_url), app_name=brand()["name"])
+                                   app_url=os.environ.get("APP_URL", request.host_url), app_name=brand()["name"],
+                                   before_stage=before_stage, before_status=before_status)
         except Exception as exc:  # noqa: BLE001 - a notification problem must never block the work itself
             app.logger.warning("Could not queue notifications: %s", exc)
 
@@ -1132,7 +1133,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(403)
         f = request.form
         target = int_or_none(f.get("target"))
-        before_person = t.next_person_id
+        before_person, before_stage, before_status = t.next_person_id, t.stage or "", t.status
         notes = [n for n in f.get("notes", "").splitlines() if n.strip()]
         try:
             if target is None:
@@ -1142,7 +1143,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             db.session.rollback()
             return {"ok": False, "error": str(exc)}, 400
         after_stage_change(t)
-        notify_job(t, "send_back" if notes else "move", before_person, f.get("comment", "").strip(), notes)
+        notify_job(t, "send_back" if notes else "move", before_person, f.get("comment", "").strip(), notes,
+                   before_stage, before_status)
         db.session.commit()
         send_notifications()
         flash(f"{t.client.name if t.client else t.title}: {msg}", "success")

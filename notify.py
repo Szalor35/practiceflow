@@ -127,7 +127,8 @@ def _email(task: Task, app_url: str, lines: list[str], comment: str, notes: list
 
 
 def queue_job_event(task: Task, actor: User, action: str, before_person_id: int | None, comment: str = "",
-                    notes: list[str] | None = None, app_url: str = "", app_name: str = "AddFlo") -> list[EmailOutbox]:
+                    notes: list[str] | None = None, app_url: str = "", app_name: str = "AddFlo",
+                    before_stage: str | None = None, before_status: str | None = None) -> list[EmailOutbox]:
     """Work out who should hear about this action and add one email per person to the outbox."""
     notes = [n.strip() for n in (notes or []) if n and n.strip()]
     comment = (comment or "").strip()
@@ -140,9 +141,11 @@ def queue_job_event(task: Task, actor: User, action: str, before_person_id: int 
         p["kinds"].append(kind)
         p["lines"].append(line)
 
-    # 1. the job landed on someone's plate
+    # 1. the job moved on (or landed on someone else's plate): the person next in line is told
+    moved = (before_stage is not None or before_status is not None) and (
+        (task.stage or "") != (before_stage or "") or (before_status is not None and task.status != before_status))
     now_id = task.next_person_id
-    if now_id and now_id != before_person_id and action not in ("comment", "clear_note"):
+    if now_id and (now_id != before_person_id or moved) and action not in ("comment", "clear_note"):
         subj, line = _turn_line(task, action, actor, notes)
         add(db.session.get(User, now_id), "review_notes" if action == "send_back" else "your_turn", subj, line)
     # 2. @mentions

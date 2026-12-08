@@ -1635,12 +1635,29 @@ def test_notifications_and_mentions(app):
     r = move(m, review_idx, comment="ready"); assert r.status_code == 200, r.get_data(as_text=True)[:300]
     with app.app_context():
         assert (meg_id, "your_turn") not in mails()
+        assert not any(u == kab_id for u, _ in mails())  # the trainee isn't next - no email
     # manager sends it back with notes -> trainee gets the review notes
     assert move(m, review_idx - 1, notes="Fix the cash flow").status_code == 200
     with app.app_context():
         assert (kab_id, "review_notes") in mails()
         row = EmailOutbox.query.filter_by(task_id=tid, user_id=kab_id).first()
         assert "Fix the cash flow" in row.body_text and row.status == "logged"   # no mailbox in tests: logged only
+    # trainee clears the notes and resubmits -> the manager (next in line) is told
+    with app.app_context():
+        nid = db.session.get(Task, tid).open_review_notes[0].id
+    k.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "clear_note", "note_id": nid, "comment": "Fixed"})
+    k.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "resubmit"})
+    with app.app_context():
+        assert (meg_id, "your_turn") in mails()
+    # the manager moves it between two trainee stages -> the trainee is still next in line and is told
+    with app.app_context():
+        EmailOutbox.query.filter_by(task_id=tid).delete(); db.session.commit()
+    assert move(m, 0, comment="redo setup").status_code == 200
+    with app.app_context():
+        nxt = next(i for i, st in enumerate(db.session.get(Task, tid).stage_defs) if i > 0 and st["kind"] == "")
+    assert move(m, nxt, comment="setup done").status_code == 200    # to the next *trainee* stage
+    with app.app_context():
+        assert EmailOutbox.query.filter_by(task_id=tid, user_id=kab_id, kind="your_turn").count() == 2
     # trainee comments and tags the partner -> partner: mention; manager: comment; trainee: nothing
     k.post(f"/tasks/{tid}/action", data={"csrf_token": "tok", "action": "comment", "target": 0,
                                          "comment": "@Riaan Venter can you look at the going concern note?"})
